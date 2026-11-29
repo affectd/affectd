@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -226,12 +227,18 @@ func testCancelledWhileReading(t *testing.T, r *Root, _ string) {
 func testErrorQuotesName(t *testing.T, r *Root, _ string) {
 	// A name that would recolour the terminal or forge a log line if printed raw.
 	name := "missing\x1b[31m\nlevel=ERROR"
+	// The open fails either way: no such file on Unix, an invalid name on
+	// Windows. What matters is how the error shows the name.
 	_, err := r.ReadFile(t.Context(), name, 10)
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("ReadFile(%q) error = %v, want fs.ErrNotExist", name, err)
+	if err == nil {
+		t.Fatalf("ReadFile(%q) succeeded, want an error", name)
 	}
-	if msg := err.Error(); strings.ContainsAny(msg, "\x1b\n") {
+	msg := err.Error()
+	if strings.ContainsAny(msg, "\x1b\n") {
 		t.Errorf("error message carries raw control characters: %q", msg)
+	}
+	if !strings.Contains(msg, strconv.Quote(name)) {
+		t.Errorf("error message = %q, want it to name the file as %s", msg, strconv.Quote(name))
 	}
 }
 
