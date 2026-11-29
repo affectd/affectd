@@ -116,17 +116,19 @@ func TestSafeIOLimits(t *testing.T) {
 		{"negative limit", testNegativeLimit},
 		{"cancelled before open", testCancelledBeforeOpen},
 		{"cancelled while reading", testCancelledWhileReading},
+		{"error quotes the name", testErrorQuotesName},
 	} {
 		t.Run(sub.name, func(t *testing.T) { sub.test(t, r, dir) })
 	}
 }
 
 func testSizeRefusedAtOpen(t *testing.T, r *Root, dir string) {
-	// A sparse file costs no disk but claims a terabyte. Refusing it at open
-	// proves the size check runs before any byte is read.
+	// Open reads nothing, so refusing an oversized file there proves the
+	// size check runs before any byte is read. 2 MiB stays cheap on file
+	// systems without sparse files.
 	huge := filepath.Join(dir, "huge")
 	writeFile(t, huge, "")
-	if err := os.Truncate(huge, 1<<40); err != nil {
+	if err := os.Truncate(huge, 2<<20); err != nil {
 		t.Fatal(err)
 	}
 	f, err := r.Open(t.Context(), "huge", 1<<20)
@@ -200,6 +202,18 @@ func testCancelledWhileReading(t *testing.T, r *Root, _ string) {
 	cancel()
 	if n, err := f.Read(make([]byte, 2)); n != 0 || !errors.Is(err, context.Canceled) {
 		t.Errorf("Read after cancel = %d, %v; want 0, context.Canceled", n, err)
+	}
+}
+
+func testErrorQuotesName(t *testing.T, r *Root, _ string) {
+	// A name that would recolour the terminal or forge a log line if printed raw.
+	name := "missing\x1b[31m\nlevel=ERROR"
+	_, err := r.ReadFile(t.Context(), name, 10)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ReadFile(%q) error = %v, want fs.ErrNotExist", name, err)
+	}
+	if msg := err.Error(); strings.ContainsAny(msg, "\x1b\n") {
+		t.Errorf("error message carries raw control characters: %q", msg)
 	}
 }
 

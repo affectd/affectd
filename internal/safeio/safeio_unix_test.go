@@ -9,30 +9,19 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // A FIFO in a scanned directory would block a plain open until a writer
-// appears, stalling the scan forever.
+// appears, stalling the scan; if the fix regresses, this test hangs until go
+// test's own timeout fails it.
 func TestSafeIOFIFO(t *testing.T) {
 	dir := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := openRoot(t, dir)
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := r.ReadFile(t.Context(), "fifo", 1<<20)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrNotRegular) {
-			t.Errorf("ReadFile(fifo) error = %v, want ErrNotRegular", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("ReadFile(fifo) blocked")
+	if _, err := r.ReadFile(t.Context(), "fifo", 1<<20); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("ReadFile(fifo) error = %v, want ErrNotRegular", err)
 	}
 }
 

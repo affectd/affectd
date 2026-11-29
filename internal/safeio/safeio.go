@@ -15,6 +15,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 )
 
@@ -59,16 +61,16 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 		return nil, fmt.Errorf("safeio: open %q: negative limit %d", name, limit)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, pathError("open", name, err)
 	}
 	f, err := r.root.OpenFile(name, openFlags, 0)
 	if err != nil {
-		return nil, fmt.Errorf("safeio: %w", err)
+		return nil, pathError("open", name, err)
 	}
 	size, err := checkOpened(f, limit)
 	if err != nil {
 		_ = f.Close() // read-only, so closing can't lose data
-		return nil, fmt.Errorf("safeio: open %q: %w", name, err)
+		return nil, pathError("open", name, err)
 	}
 	return &File{ctx: ctx, f: f, name: name, size: size, remaining: limit}, nil
 }
@@ -92,7 +94,8 @@ func checkOpened(f *os.File, limit int64) (int64, error) {
 
 // ReadFile reads the regular file name, relative to the root, in full. It
 // returns [ErrTooLarge] and no data if the file holds more than limit bytes.
-// limit must not be negative.
+// limit must not be negative, and it bounds the memory ReadFile allocates, so
+// choose one the scan can afford for each file.
 func (r *Root) ReadFile(ctx context.Context, name string, limit int64) ([]byte, error) {
 	f, err := r.Open(ctx, name, limit)
 	if err != nil {
@@ -106,7 +109,7 @@ func (r *Root) ReadFile(ctx context.Context, name string, limit int64) ([]byte, 
 	var buf bytes.Buffer
 	buf.Grow(int(f.size) + bytes.MinRead)
 	if _, err := buf.ReadFrom(f); err != nil {
-		return nil, err
+		return nil, err // File.Read already names the file
 	}
 	return buf.Bytes(), nil
 }
@@ -131,7 +134,7 @@ func (f *File) Read(p []byte) (int, error) {
 		return 0, f.err
 	}
 	if err := f.ctx.Err(); err != nil {
-		return 0, err
+		return 0, pathError("read", f.name, err)
 	}
 	if len(p) == 0 {
 		return 0, nil
@@ -145,15 +148,29 @@ func (f *File) Read(p []byte) (int, error) {
 	n, err := f.f.Read(p)
 	if int64(n) <= f.remaining {
 		f.remaining -= int64(n)
+		if err != nil && err != io.EOF { //nolint:errorlint // io.Reader returns io.EOF itself, never wrapped
+			err = pathError("read", f.name, err)
+		}
 		return n, err
 	}
 	n = int(f.remaining) // less than n, so it fits in an int
 	f.remaining = 0
-	f.err = fmt.Errorf("safeio: read %q: %w", f.name, ErrTooLarge)
+	f.err = pathError("read", f.name, ErrTooLarge)
 	return n, f.err
 }
 
 // Close closes the file.
 func (f *File) Close() error {
 	return f.f.Close()
+}
+
+// pathError describes a failed op on name. name is attacker-written, so it is
+// quoted, and an *fs.PathError's own unquoted copy of the name is dropped;
+// errors.Is still sees the underlying cause.
+func pathError(op, name string, err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return fmt.Errorf("safeio: %s %q: %w", op, name, err)
 }
