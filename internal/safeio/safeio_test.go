@@ -82,7 +82,7 @@ func TestSafeIOLimits(t *testing.T) {
 	}{
 		{name: "under the limit", file: "ten", limit: 11, want: "0123456789"},
 		{name: "exactly the limit", file: "ten", limit: 10, want: "0123456789"},
-		{name: "largest limit", file: "ten", limit: math.MaxInt64, want: "0123456789"},
+		{name: "largest limit", file: "ten", limit: MaxReadFileLimit, want: "0123456789"},
 		{name: "one byte over", file: "ten", limit: 9, wantErr: ErrTooLarge},
 		{name: "zero limit", file: "ten", limit: 0, wantErr: ErrTooLarge},
 		{name: "empty file with zero limit", file: "empty", limit: 0, want: ""},
@@ -113,7 +113,8 @@ func TestSafeIOLimits(t *testing.T) {
 		{"file grows after open", testFileGrows},
 		{"file shrinks after open", testFileShrinks},
 		{"streaming read in small chunks", testStreaming},
-		{"negative limit", testNegativeLimit},
+		{"stream with the largest limit", testStreamLargestLimit},
+		{"invalid limits", testInvalidLimits},
 		{"cancelled before open", testCancelledBeforeOpen},
 		{"cancelled while reading", testCancelledWhileReading},
 		{"error quotes the name", testErrorQuotesName},
@@ -177,10 +178,27 @@ func testStreaming(t *testing.T, r *Root, _ string) {
 	}
 }
 
-func testNegativeLimit(t *testing.T, r *Root, _ string) {
-	got, err := r.ReadFile(t.Context(), "ten", -1)
-	if err == nil {
-		t.Errorf("ReadFile with limit -1 = %q, nil; want an error", got)
+// Open streams, so unlike ReadFile it accepts any non-negative limit.
+func testStreamLargestLimit(t *testing.T, r *Root, _ string) {
+	f := openFile(t.Context(), t, r, "ten", math.MaxInt64)
+	got, err := io.ReadAll(f)
+	if err != nil || string(got) != "0123456789" {
+		t.Errorf("reading with limit MaxInt64 = %q, %v; want %q, nil", got, err, "0123456789")
+	}
+}
+
+func testInvalidLimits(t *testing.T, r *Root, _ string) {
+	for _, limit := range []int64{-1, math.MinInt64, MaxReadFileLimit + 1, math.MaxInt64} {
+		got, err := r.ReadFile(t.Context(), "ten", limit)
+		if err == nil || got != nil {
+			t.Errorf("ReadFile with limit %d = %q, %v; want no data and an error", limit, got, err)
+		}
+		if errors.Is(err, ErrTooLarge) {
+			t.Errorf("ReadFile with limit %d: error = %v, want an invalid-limit error, not ErrTooLarge", limit, err)
+		}
+	}
+	if _, err := r.Open(t.Context(), "ten", -1); err == nil {
+		t.Error("Open with limit -1 succeeded, want an error")
 	}
 }
 
@@ -245,6 +263,11 @@ func TestSafeIOSymlinkEscape(t *testing.T) {
 	symlink(t, "loop-b", filepath.Join(dir, "loop-a"))
 	symlink(t, "loop-a", filepath.Join(dir, "loop-b"))
 
+	// Control: the outside file is readable through a root that contains it,
+	// so every refusal below comes from the root boundary.
+	if got, err := openRoot(t, base).ReadFile(t.Context(), filepath.Join("outside", "secret.txt"), 1<<20); err != nil || string(got) != secret {
+		t.Fatalf("control read of the outside file = %q, %v; want %q, nil", got, err, secret)
+	}
 	r := openRoot(t, dir)
 
 	tests := []struct {
@@ -292,10 +315,12 @@ func assertRefused(t *testing.T, name string, got []byte, err error) {
 	if got != nil {
 		t.Errorf("ReadFile(%q) returned %q with an error, want no data", name, got)
 	}
-	// Every target exists, so not-found would mean the test proves nothing
-	// about escapes.
-	if errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("ReadFile(%q) error = %v, want a refusal, not not-found", name, err)
+	// Every target exists and is a small regular file, so these errors would
+	// mean the test proves nothing about escapes.
+	for _, wrong := range []error{fs.ErrNotExist, ErrNotRegular, ErrTooLarge} {
+		if errors.Is(err, wrong) {
+			t.Errorf("ReadFile(%q) error = %v, want a refusal at the root boundary", name, err)
+		}
 	}
 	if strings.Contains(err.Error(), secret) {
 		t.Errorf("ReadFile(%q) error leaks the outside file's content: %v", name, err)
@@ -338,6 +363,8 @@ func FuzzSafeIORead(f *testing.F) {
 		{".", "hello", 100},
 		{"", "hello", 100},
 		{"inside.txt", "hello", -1},
+		{"inside.txt", "hello", MaxReadFileLimit},
+		{"inside.txt", "hello", MaxReadFileLimit + 1},
 		{"inside.txt", "hello", math.MaxInt64},
 	} {
 		f.Add(seed.name, []byte(seed.content), seed.limit)
@@ -358,17 +385,18 @@ var fuzzReachesInside = map[string]bool{"inside.txt": true, "in": true, "sub/up"
 func checkFuzzRead(t *testing.T, name string, content []byte, limit int64, got []byte, err error) {
 	t.Helper()
 	known := fuzzReachesInside[name]
+	valid := limit >= 0 && limit <= MaxReadFileLimit
 	switch {
 	case err != nil && got != nil:
 		t.Fatalf("ReadFile(%q, %d) returned %d bytes with error %v", name, limit, len(got), err)
-	case err != nil && known && limit >= int64(len(content)):
+	case err != nil && known && valid && limit >= int64(len(content)):
 		t.Fatalf("ReadFile(%q, %d) of %d bytes: unexpected error %v", name, limit, len(content), err)
-	case err != nil && known && limit >= 0 && !errors.Is(err, ErrTooLarge):
+	case err != nil && known && valid && !errors.Is(err, ErrTooLarge):
 		t.Fatalf("ReadFile(%q, %d) of %d bytes: error = %v, want ErrTooLarge", name, limit, len(content), err)
 	case err != nil:
 		return
-	case limit < 0:
-		t.Fatalf("ReadFile(%q, %d) succeeded with a negative limit", name, limit)
+	case !valid:
+		t.Fatalf("ReadFile(%q, %d) succeeded with an invalid limit", name, limit)
 	case int64(len(got)) > limit:
 		t.Fatalf("ReadFile(%q, %d) returned %d bytes, more than the limit", name, limit, len(got))
 	case !bytes.Equal(got, content):

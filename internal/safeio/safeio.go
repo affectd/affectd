@@ -1,13 +1,25 @@
 // Package safeio reads files on the user's machine so that a crafted file
 // can't exhaust memory, hang the scan, or lead it outside its scan roots.
 // Everything that reads scanned files goes through it; the linter forbids
-// os.Open and os.ReadFile elsewhere.
+// os.Open, os.ReadFile and os.OpenRoot elsewhere.
 //
 // Paths are resolved by [os.Root], one component at a time relative to an
 // open directory handle, so a symlink swapped in between a check and the open
 // can't redirect a read. Symlinks are followed only while they stay inside
 // the root. Absolute symlinks are refused even when their target is inside
 // the root; the scan reaches that target by walking the root itself.
+//
+// What it doesn't stop, so callers must not rely on it for these:
+//
+//   - A hard link inside the root to a file the user owns elsewhere, such as
+//     a private key, reads as an ordinary file in the root. Hard links are
+//     common in package stores, so they can't simply be refused.
+//   - Bind mounts and other mount points inside the root are crossed.
+//   - A device node inside the root is opened before it is refused, so a
+//     scan root must never contain /dev.
+//
+// File contents are attacker-written: never put them in errors, logs or AI
+// prompts.
 package safeio
 
 import (
@@ -27,6 +39,12 @@ var (
 	// other file that isn't a regular file.
 	ErrNotRegular = errors.New("not a regular file")
 )
+
+// MaxReadFileLimit is the largest limit [Root.ReadFile] accepts. ReadFile
+// allocates up to its limit, sized by what the file claims before any byte
+// is read, and a sparse file can claim any size for free. Read larger files
+// with [Root.Open], which streams them.
+const MaxReadFileLimit = 1 << 30
 
 // Root is a scan root: a directory that names are resolved within. It is safe
 // for concurrent use.
@@ -94,16 +112,20 @@ func checkOpened(f *os.File, limit int64) (int64, error) {
 
 // ReadFile reads the regular file name, relative to the root, in full. It
 // returns [ErrTooLarge] and no data if the file holds more than limit bytes.
-// limit must not be negative, and it bounds the memory ReadFile allocates, so
-// choose one the scan can afford for each file.
+// limit must be between 0 and [MaxReadFileLimit]; it bounds the memory
+// ReadFile allocates.
 func (r *Root) ReadFile(ctx context.Context, name string, limit int64) ([]byte, error) {
+	if limit > MaxReadFileLimit {
+		return nil, fmt.Errorf("safeio: read %q: limit %d exceeds MaxReadFileLimit", name, limit)
+	}
 	f, err := r.Open(ctx, name, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close() //nolint:errcheck // read-only, so closing can't lose data
 
-	// Open checked that size is at most limit. The extra MinRead leaves room
+	// Open checked that size is at most limit, so the conversion can't
+	// overflow even on 32-bit platforms. The extra MinRead leaves room
 	// for the read that sees EOF, so a file that doesn't change while it is
 	// read costs one allocation.
 	var buf bytes.Buffer

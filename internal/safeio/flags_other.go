@@ -4,6 +4,6 @@ package safeio
 
 import "os"
 
-// openFlags opens files read-only. Outside Unix, opening a file can't block
-// waiting for a writer, so no other flag is needed.
+// openFlags opens files read-only. Outside Unix there are no FIFOs in the
+// file system to block an open waiting for a writer.
 const openFlags = os.O_RDONLY
