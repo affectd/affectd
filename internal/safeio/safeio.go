@@ -23,7 +23,6 @@
 package safeio
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -123,18 +122,38 @@ func (r *Root) ReadFile(ctx context.Context, name string, limit int64) ([]byte, 
 		return nil, err
 	}
 	defer f.Close() //nolint:errcheck // read-only, so closing can't lose data
-
-	// Open checked that size is at most limit, so the conversion can't
-	// overflow even on 32-bit platforms. The extra MinRead leaves room
-	// for the read that sees EOF, so a file that doesn't change while it is
-	// read costs one allocation.
-	var buf bytes.Buffer
-	buf.Grow(int(f.size) + bytes.MinRead)
-	if _, err := buf.ReadFrom(f); err != nil {
-		return nil, err // File.Read already names the file
-	}
-	return buf.Bytes(), nil
+	return readAll(f, limit)
 }
+
+// readAll reads f to EOF with a buffer that never holds more than limit+1
+// bytes: one spare byte is what tells a file of exactly limit bytes from a
+// longer one. A growing buffer that doubles, as bytes.Buffer's does, would
+// overshoot the limit when the file grows after it was opened.
+func readAll(f *File, limit int64) ([]byte, error) {
+	// Open checked that size is at most limit, and ReadFile that limit is at
+	// most MaxReadFileLimit, so these sizes fit in an int on every platform.
+	// A file that doesn't change while it is read costs one allocation.
+	buf := make([]byte, 0, f.size+1)
+	for {
+		if len(buf) == cap(buf) {
+			grown := make([]byte, len(buf), min(max(2*int64(cap(buf)), minGrow), limit+1))
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := f.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF { //nolint:errorlint // File.Read returns io.EOF itself, never wrapped
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err // File.Read already names the file
+		}
+	}
+}
+
+// minGrow is the smallest step readAll grows its buffer by, so a file that
+// under-reports its size isn't read a few bytes at a time.
+const minGrow = 512
 
 // File is a regular file opened by [Root.Open]. It is not safe for
 // concurrent use.

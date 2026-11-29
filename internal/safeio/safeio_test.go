@@ -113,6 +113,7 @@ func TestSafeIOLimits(t *testing.T) {
 		{"reported size refused before reading", testSizeRefusedAtOpen},
 		{"file grows after open", testFileGrows},
 		{"file shrinks after open", testFileShrinks},
+		{"buffer stays within the limit", testReadAllCapacity},
 		{"streaming read in small chunks", testStreaming},
 		{"stream with the largest limit", testStreamLargestLimit},
 		{"invalid limits", testInvalidLimits},
@@ -158,6 +159,26 @@ func testFileGrows(t *testing.T, r *Root, dir string) {
 	// The error is sticky: further reads return no more data.
 	if n, err := f.Read(make([]byte, 16)); n != 0 || !errors.Is(err, ErrTooLarge) {
 		t.Errorf("Read after the limit = %d, %v; want 0, ErrTooLarge", n, err)
+	}
+}
+
+// A file that grows after open defeats the preallocation, so the buffer must
+// grow without ever holding more than the limit allows.
+func testReadAllCapacity(t *testing.T, r *Root, dir string) {
+	const limit = 3000
+	path := filepath.Join(dir, "grows-to-limit")
+	writeFile(t, path, "")
+	f := openFile(t.Context(), t, r, "grows-to-limit", limit)
+	want := strings.Repeat("x", limit)
+	writeFile(t, path, want)
+	got, err := readAll(f, limit)
+	if err != nil || string(got) != want {
+		t.Fatalf("readAll of a file grown to exactly the limit = %d bytes, %v; want %d bytes, nil", len(got), err, limit)
+	}
+	// One spare byte is what tells a file of exactly limit bytes from a
+	// longer one.
+	if cap(got) > limit+1 {
+		t.Errorf("readAll allocated capacity %d for a %d-byte limit, want at most %d", cap(got), limit, limit+1)
 	}
 }
 

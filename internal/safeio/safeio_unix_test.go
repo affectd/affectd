@@ -36,6 +36,13 @@ func TestSafeIOSymlinkSwap(t *testing.T) {
 	symlink(t, "inside.txt", link)
 	r := openRoot(t, dir)
 
+	// Before any swap, the link must resolve, or the refusals below prove
+	// nothing. Checking it during the swaps instead would depend on
+	// scheduling.
+	if got, err := r.ReadFile(t.Context(), "link", 1<<20); err != nil || string(got) != "inside" {
+		t.Fatalf("ReadFile(link) before swaps = %q, %v; want %q, nil", got, err, "inside")
+	}
+
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -61,18 +68,10 @@ func TestSafeIOSymlinkSwap(t *testing.T) {
 		}
 	})
 
-	var inside int
 	for range 2000 {
 		got, err := r.ReadFile(t.Context(), "link", 1<<20)
-		if err != nil {
-			continue
-		}
-		if string(got) != "inside" {
+		if err == nil && string(got) != "inside" {
 			t.Fatalf("ReadFile(link) during swaps = %q, want %q or a refusal", got, "inside")
 		}
-		inside++
-	}
-	if inside == 0 {
-		t.Error("no read reached the inside target, so the swap test proved nothing")
 	}
 }
