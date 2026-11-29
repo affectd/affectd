@@ -4,7 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http" // want: depguard
+	"io/ioutil" // want: staticcheck
+	"net/http"  // want: depguard
 	"os"
 	"os/exec" // want: depguard
 )
@@ -23,6 +24,21 @@ func ReadWhole() ([]byte, error) {
 // OpenDirect opens a user file without safeio's symlink checks.
 func OpenDirect() (*os.File, error) {
 	return os.Open("fixture") // want: forbidigo
+}
+
+// OpenRooted keeps the symlink check but skips safeio's size limit.
+func OpenRooted() (*os.Root, error) {
+	return os.OpenRoot("fixture") // want: forbidigo
+}
+
+// OpenInRooted opens one file the same way.
+func OpenInRooted() (*os.File, error) {
+	return os.OpenInRoot("fixture", "name") // want: forbidigo
+}
+
+// ReadDeprecated reads through the deprecated ioutil alias.
+func ReadDeprecated() ([]byte, error) {
+	return ioutil.ReadFile("fixture") // want: forbidigo, govet
 }
 
 // Print writes to stdout outside cmd/.

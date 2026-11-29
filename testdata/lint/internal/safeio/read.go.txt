@@ -14,6 +14,11 @@ func ReadAll() ([]byte, error) {
 	return os.ReadFile("fixture")
 }
 
+// Root calls os.OpenRoot where it is allowed.
+func Root() (*os.Root, error) {
+	return os.OpenRoot("fixture")
+}
+
 // Crash stops protection where it hurts most.
 func Crash() {
 	panic("fixture") // want: forbidigo
