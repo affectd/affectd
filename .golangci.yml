@@ -60,9 +60,10 @@ linters:
       # Match on the real package, so an aliased import can't hide a call.
       analyze-types: true
       forbid:
-        # OpenRoot and OpenInRoot keep the symlink check but skip the size
-        # limit, the regular-file check and cancellation.
-        - pattern: ^(os\.(ReadFile|Open|OpenRoot|OpenInRoot|DirFS)|ioutil\.ReadFile)$
+        # Every way to open a file, including the ones that keep a symlink
+        # check (OpenRoot, OpenInRoot) but skip the size limit, the
+        # regular-file check and cancellation.
+        - pattern: ^(os\.(ReadFile|Open|OpenFile|OpenRoot|OpenInRoot|DirFS)|ioutil\.ReadFile|syscall\.Open(at)?)$
           msg: "Read user files through internal/safeio, which enforces size limits and symlink checks."
         - pattern: ^(fmt\.Print.*|os\.Stdout)$
           msg: "Use log/slog. Only cmd/affectd writes to stdout."

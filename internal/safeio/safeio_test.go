@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -114,6 +115,8 @@ func TestSafeIOLimits(t *testing.T) {
 		{"file grows after open", testFileGrows},
 		{"file shrinks after open", testFileShrinks},
 		{"buffer stays within the limit", testReadAllCapacity},
+		{"no data when the limit is crossed mid-read", testReadAllPastLimit},
+		{"close error quotes the name", testCloseError},
 		{"streaming read in small chunks", testStreaming},
 		{"stream with the largest limit", testStreamLargestLimit},
 		{"invalid limits", testInvalidLimits},
@@ -163,9 +166,10 @@ func testFileGrows(t *testing.T, r *Root, dir string) {
 }
 
 // A file that grows after open defeats the preallocation, so the buffer must
-// grow without ever holding more than the limit allows.
+// grow without ever holding more than the limit allows. A power of two is the
+// limit that doubling lands on exactly.
 func testReadAllCapacity(t *testing.T, r *Root, dir string) {
-	const limit = 3000
+	const limit = 4096
 	path := filepath.Join(dir, "grows-to-limit")
 	writeFile(t, path, "")
 	f := openFile(t.Context(), t, r, "grows-to-limit", limit)
@@ -175,10 +179,51 @@ func testReadAllCapacity(t *testing.T, r *Root, dir string) {
 	if err != nil || string(got) != want {
 		t.Fatalf("readAll of a file grown to exactly the limit = %d bytes, %v; want %d bytes, nil", len(got), err, limit)
 	}
-	// One spare byte is what tells a file of exactly limit bytes from a
-	// longer one.
-	if cap(got) > limit+1 {
-		t.Errorf("readAll allocated capacity %d for a %d-byte limit, want at most %d", cap(got), limit, limit+1)
+	// The file was empty at open, so no byte of the buffer is spare: the
+	// check for a byte past the limit must not reallocate the whole buffer.
+	if cap(got) > limit {
+		t.Errorf("readAll allocated capacity %d for a %d-byte limit, want at most %d", cap(got), limit, limit)
+	}
+}
+
+// A file that crosses the limit mid-read must yield no data, not the bytes
+// read before the limit. Its size at open decides where the limit is crossed:
+// below the limit, in the check for one byte past a full buffer; at the
+// limit, in a read into the spare byte that size left.
+func testReadAllPastLimit(t *testing.T, r *Root, dir string) {
+	const limit = 100
+	for _, size := range []int{0, limit} {
+		name := fmt.Sprintf("grows-past-limit-from-%d", size)
+		path := filepath.Join(dir, name)
+		writeFile(t, path, strings.Repeat("x", size))
+		f := openFile(t.Context(), t, r, name, limit)
+		writeFile(t, path, strings.Repeat("x", 2*limit))
+		got, err := readAll(f, limit)
+		if got != nil || !errors.Is(err, ErrTooLarge) {
+			t.Errorf("readAll of a %d-byte file grown past the limit = %d bytes, %v; want no data and ErrTooLarge", size, len(got), err)
+		}
+	}
+}
+
+// Close's error must not carry the root path or the raw, attacker-written
+// name that an *fs.PathError holds.
+func testCloseError(t *testing.T, r *Root, dir string) {
+	f, err := r.Open(t.Context(), "ten", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = f.Close()
+	if err == nil {
+		t.Fatal("second Close succeeded, want an error")
+	}
+	if msg := err.Error(); !strings.HasPrefix(msg, `safeio: close "ten": `) || strings.Contains(msg, dir) {
+		t.Errorf("second Close error = %q, want it to name the file as %q and leave out the root path", msg, "ten")
+	}
+	if !errors.Is(err, os.ErrClosed) {
+		t.Errorf("second Close error = %v, want os.ErrClosed", err)
 	}
 }
 
@@ -434,20 +479,31 @@ func checkFuzzRead(t *testing.T, name string, content []byte, limit int64, got [
 	}
 }
 
-// BenchmarkSafeIOReadFile reads a 1 MiB file, the size of a large lockfile.
+// BenchmarkSafeIOReadFile measures the two kinds of read a scan does: a large
+// lockfile at the root, where copying dominates, and a small manifest deep in
+// node_modules, where resolving each directory through the root dominates.
 func BenchmarkSafeIOReadFile(b *testing.B) {
-	dir := b.TempDir()
-	content := bytes.Repeat([]byte("x"), 1<<20)
-	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), content, 0o600); err != nil {
-		b.Fatal(err)
-	}
-	r := openRoot(b, dir)
-	ctx := b.Context()
-	b.SetBytes(int64(len(content)))
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, err := r.ReadFile(ctx, "package-lock.json", 64<<20); err != nil {
-			b.Fatal(err)
-		}
+	deep := filepath.Join("node_modules", "a", "node_modules", "b", "node_modules", "c", "node_modules", "d", "package.json")
+	for _, bc := range []struct {
+		name string
+		path string
+		size int
+	}{
+		{"lockfile-1MiB", "package-lock.json", 1 << 20},
+		{"manifest-8-deep", deep, 600},
+	} {
+		b.Run(bc.name, func(b *testing.B) {
+			dir := b.TempDir()
+			writeFile(b, filepath.Join(dir, bc.path), strings.Repeat("x", bc.size))
+			r := openRoot(b, dir)
+			ctx := b.Context()
+			b.SetBytes(int64(bc.size))
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := r.ReadFile(ctx, bc.path, 64<<20); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

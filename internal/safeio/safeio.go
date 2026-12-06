@@ -1,7 +1,7 @@
 // Package safeio reads files on the user's machine so that a crafted file
 // can't exhaust memory, hang the scan, or lead it outside its scan roots.
 // Everything that reads scanned files goes through it; the linter forbids
-// os.Open, os.ReadFile and os.OpenRoot elsewhere.
+// opening files directly elsewhere.
 //
 // Paths are resolved by [os.Root], one component at a time relative to an
 // open directory handle, so a symlink swapped in between a check and the open
@@ -17,6 +17,10 @@
 //   - Bind mounts and other mount points inside the root are crossed.
 //   - A device node inside the root is opened before it is refused, so a
 //     scan root must never contain /dev.
+//   - Cancellation is checked between system calls, so it can't interrupt an
+//     open or read that blocks: on an NFS, SMB or FUSE mount, or on a cloud
+//     file, such as one in iCloud Drive, that isn't downloaded yet. Reading
+//     such a file also starts its download.
 //
 // File contents are attacker-written: never put them in errors, logs or AI
 // prompts.
@@ -82,6 +86,13 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 	}
 	f, err := r.root.OpenFile(name, openFlags, 0)
 	if err != nil {
+		// Some files, such as sockets, can't be opened at all, so
+		// checkOpened never sees them. Stat resolves the name inside the
+		// root as the open did, so it can't turn a refused escape into a
+		// different answer.
+		if info, serr := r.root.Stat(name); serr == nil && !info.Mode().IsRegular() {
+			return nil, pathError("open", name, ErrNotRegular)
+		}
 		return nil, pathError("open", name, err)
 	}
 	size, err := checkOpened(f, limit)
@@ -126,17 +137,32 @@ func (r *Root) ReadFile(ctx context.Context, name string, limit int64) ([]byte, 
 }
 
 // readAll reads f to EOF with a buffer that never holds more than limit+1
-// bytes: one spare byte is what tells a file of exactly limit bytes from a
-// longer one. A growing buffer that doubles, as bytes.Buffer's does, would
-// overshoot the limit when the file grows after it was opened.
+// bytes, and more than limit only when the size at open leaves a spare byte
+// for the read that sees EOF. A growing buffer that doubles, as
+// bytes.Buffer's does, would overshoot the limit when the file grows after it
+// was opened.
 func readAll(f *File, limit int64) ([]byte, error) {
 	// Open checked that size is at most limit, and ReadFile that limit is at
 	// most MaxReadFileLimit, so these sizes fit in an int on every platform.
 	// A file that doesn't change while it is read costs one allocation.
 	buf := make([]byte, 0, f.size+1)
 	for {
+		if len(buf) == cap(buf) && int64(len(buf)) == limit {
+			// Full at the limit: one more byte means the file is too large.
+			// Probing for it separately avoids copying the whole buffer into
+			// one a byte larger.
+			var probe [1]byte
+			_, err := f.Read(probe[:])
+			if err == io.EOF { //nolint:errorlint // File.Read returns io.EOF itself, never wrapped
+				return buf, nil
+			}
+			if err != nil {
+				return nil, err // ErrTooLarge, or a read error that names the file
+			}
+			continue
+		}
 		if len(buf) == cap(buf) {
-			grown := make([]byte, len(buf), min(max(2*int64(cap(buf)), minGrow), limit+1))
+			grown := make([]byte, len(buf), min(max(2*int64(cap(buf)), minGrow), limit))
 			copy(grown, buf)
 			buf = grown
 		}
@@ -202,7 +228,10 @@ func (f *File) Read(p []byte) (int, error) {
 
 // Close closes the file.
 func (f *File) Close() error {
-	return f.f.Close()
+	if err := f.f.Close(); err != nil {
+		return pathError("close", f.name, err)
+	}
+	return nil
 }
 
 // pathError describes a failed op on name. name is attacker-written, so it is

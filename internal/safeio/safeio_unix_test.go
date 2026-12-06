@@ -1,15 +1,40 @@
-//go:build unix
+// syscall.Mkfifo doesn't exist on solaris, illumos or aix.
+//go:build unix && !solaris && !illumos && !aix
 
 package safeio
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"syscall"
 	"testing"
 )
+
+// Scanned trees hold sockets, such as .git/fsmonitor--daemon.ipc. Opening one
+// fails before the opened handle can be checked, and the caller must still
+// see ErrNotRegular rather than a scan failure.
+func TestSafeIOSocket(t *testing.T) {
+	// A socket path must fit in about 100 bytes, which a test's own temporary
+	// directory can exceed on macOS.
+	dir, err := os.MkdirTemp("", "safeio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	l, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(dir, "package.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+
+	r := openRoot(t, dir)
+	if _, err := r.ReadFile(t.Context(), "package.json", 1<<20); !errors.Is(err, ErrNotRegular) {
+		t.Errorf("ReadFile(socket) error = %v, want ErrNotRegular", err)
+	}
+}
 
 // A FIFO in a scanned directory would block a plain open until a writer
 // appears, stalling the scan; if the fix regresses, this test hangs until go
