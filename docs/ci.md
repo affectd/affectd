@@ -85,7 +85,7 @@ Last run on 18 November 2026, for F01.
 
 1. Settings → General: enable **immutable releases**.
 2. Settings → Environments: create `release`, require the other maintainer as reviewer, and allow only `v*` tags.
-3. Settings → Rules: protect `main` with the four required checks in `docs/ci/allstar/branch_protection.yaml`, signed-off commits, and code-owner review.
+3. Settings → Rules: protect `main` with the four required checks in `docs/ci/allstar/branch_protection.yaml`, signed-off commits, and code-owner review. Add a ruleset on all tags that restricts creating, updating and deleting them, with only the maintainers allowed to bypass it.
 4. Settings → Code security: enable CodeQL, secret scanning with push protection, Dependabot alerts and security updates, and private vulnerability reporting.
 5. Install the Allstar and DCO GitHub Apps; copy `docs/ci/allstar/` into the org's `.allstar` repository.
 6. Create a GitHub App with contents and pull-request write access to `homebrew-tap` only; store its ID as the `TAP_APP_ID` variable and its key as the `TAP_APP_PRIVATE_KEY` secret, both in the `release` environment, never at repository level.

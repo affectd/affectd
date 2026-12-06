@@ -1,6 +1,6 @@
 # 0014. CodeRabbit as an advisory reviewer
 
-Status: Proposed, 18 November 2026
+Status: Accepted, 6 December 2026
 
 ## Context
 
@@ -17,6 +17,7 @@ We use CodeRabbit as an advisor, never as a gate. It is installed and configured
 - It never pushes commits. The settings that write code (unit tests, autofix, CI fixes and merge-conflict fixes) are off.
 - It keeps no learnings, so a comment can't plant instructions for later reviews.
 - Secrets live only in the `release` environment, which needs the other maintainer's approval and runs only for `v*` tags. Anything with write access, an app or a person, can push a branch with a workflow that reads repository-level secrets, so we keep none there.
+- Only maintainers can create tags. A ruleset on all tags restricts creating, updating and deleting them, and only the maintainers can bypass it. Without it, Contents write would be enough to publish a release, and a `v*` tag on a branch with a modified `release.yml` would be signed with the identity users verify.
 - The labels it applies are only for finding things. No workflow, ruleset or release step may depend on a label.
 - Changing `.coderabbit.yaml` needs both maintainers' review.
 
@@ -26,7 +27,7 @@ We use CodeRabbit as an advisor, never as a gate. It is installed and configured
 
 Contributors get an AI review, and pull requests get area labels. Until the repository has 10 stars, CodeRabbit reviews only when someone comments `@coderabbitai review`.
 
-If CodeRabbit's key leaked again, an attacker could push branches, comment, and edit issues and pull requests in affectd/affectd. They couldn't merge to `main`, publish a release or read release secrets.
+If CodeRabbit's key leaked again, an attacker could push branches, comment, and edit issues and pull requests in affectd/affectd. The tag ruleset stops them creating a release, and they couldn't merge to `main` or read release secrets.
 
 CodeRabbit reads text the attacker wrote, including any `AGENTS.md` the pull request changes. A review saying a change is safe therefore means nothing on its own, and maintainers review every change as before.
 
