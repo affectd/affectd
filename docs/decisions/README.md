@@ -20,4 +20,4 @@ To propose a change, copy `0000-template.md` to the next number, open a pull req
 | [0012](0012-community-and-licensing.md) | Licence and community rules | Accepted |
 | [0013](0013-no-ai-agents-in-ci.md) | No AI agents in CI | Accepted |
 | [0014](0014-coderabbit-advisory-review.md) | CodeRabbit reviews as an advisor, never a gate | Accepted |
-| [0015](0015-threat-data-format.md) | The threat-data file is a zstd stream of Protocol Buffers records | Proposed |
+| [0015](0015-threat-data-format.md) | The threat-data file is a zstd stream of Protocol Buffers records | Accepted |

@@ -1,6 +1,6 @@
 # 0015. Threat-data file format
 
-Status: Proposed, 6 December 2026
+Status: Accepted, 6 December 2026
 
 ## Context
 
