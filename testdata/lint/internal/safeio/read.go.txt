@@ -1,5 +1,5 @@
-// Package safeio may call os.Open and os.ReadFile because it is where the size
-// and symlink checks live. The other forbidden calls are still rejected.
+// Package safeio may open files directly because it is where the size and
+// symlink checks live. The other forbidden calls are still rejected.
 package safeio
 
 import "os"
@@ -12,6 +12,16 @@ func Open() (*os.File, error) {
 // ReadAll calls os.ReadFile where it is allowed.
 func ReadAll() ([]byte, error) {
 	return os.ReadFile("fixture")
+}
+
+// OpenFlags calls os.OpenFile where it is allowed.
+func OpenFlags() (*os.File, error) {
+	return os.OpenFile("fixture", os.O_RDONLY, 0)
+}
+
+// Root calls os.OpenRoot where it is allowed.
+func Root() (*os.Root, error) {
+	return os.OpenRoot("fixture")
 }
 
 // Crash stops protection where it hurts most.

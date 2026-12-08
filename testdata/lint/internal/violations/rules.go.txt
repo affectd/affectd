@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http" // want: depguard
+	"io/ioutil" // want: staticcheck
+	"net/http"  // want: depguard
 	"os"
 	"os/exec" // want: depguard
+	"path/filepath"
+	"syscall"
 )
 
 // Method keeps the net/http import in use.
@@ -23,6 +26,37 @@ func ReadWhole() ([]byte, error) {
 // OpenDirect opens a user file without safeio's symlink checks.
 func OpenDirect() (*os.File, error) {
 	return os.Open("fixture") // want: forbidigo
+}
+
+// OpenRooted keeps the symlink check but skips safeio's size limit.
+func OpenRooted() (*os.Root, error) {
+	return os.OpenRoot("fixture") // want: forbidigo
+}
+
+// OpenInRooted opens one file the same way.
+func OpenInRooted() (*os.File, error) {
+	return os.OpenInRoot("fixture", "name") // want: forbidigo
+}
+
+// OpenCleaned opens a user file with every flag set by hand. Cleaning the path
+// silences gosec but not the safeio rule.
+func OpenCleaned(p string) (*os.File, error) {
+	return os.OpenFile(filepath.Clean(p), os.O_RDONLY, 0) // want: forbidigo
+}
+
+// OpenRaw opens a user file through the system call.
+func OpenRaw() (int, error) {
+	return syscall.Open("fixture", syscall.O_RDONLY, 0) // want: forbidigo
+}
+
+// OpenRawAt opens a user file relative to a directory descriptor.
+func OpenRawAt(dir int) (int, error) {
+	return syscall.Openat(dir, "fixture", syscall.O_RDONLY, 0) // want: forbidigo
+}
+
+// ReadDeprecated reads through the deprecated ioutil alias.
+func ReadDeprecated() ([]byte, error) {
+	return ioutil.ReadFile("fixture") // want: forbidigo, govet
 }
 
 // Print writes to stdout outside cmd/.
