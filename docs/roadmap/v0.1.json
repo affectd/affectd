@@ -18,7 +18,7 @@
       "depends_on": [
         "F01-skeleton"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F03-inventory-npm",
