@@ -34,7 +34,7 @@ affectd's pipeline is held to a higher standard than most projects, because a se
 | Dependabot | Install | Updates Go modules and pinned action SHAs; the 14-day cooldown applies the release-age rule automatically. |
 | CodeQL and secret scanning | Enable | Free for public repositories; push protection blocks committed secrets. |
 | OpenSSF Scorecard | Install (workflow) | Used by all five OpenSSF projects compared below. |
-| OpenSSF Allstar | Install on the org | Continuously enforces branch protection, SECURITY.md, outside-collaborator rules, binary artifacts and dangerous workflows, and catches someone briefly disabling protection. Policies are in `docs/ci/allstar/`. |
+| OpenSSF Allstar | Skip | OpenSSF retired the hosted app on 31 August 2026 (ossf/allstar#881). Running our own would need a GitHub App with org-wide read access and a private key to protect, and its branch-protection check can't read rulesets (ossf/allstar#475). Scorecard already reports branch protection, binary artifacts, dangerous workflows and SECURITY.md, and it does read rulesets. |
 | DCO | Install | Checks every commit's sign-off, as Linux Foundation projects do. |
 | Renovate | Skip | Dependabot covers Go and actions natively; two update bots would conflict. |
 | Codecov | Skip | Adds an external upload and token; mutation testing measures test strength better. |
@@ -85,9 +85,10 @@ Last run on 18 November 2026, for F01.
 
 1. Settings → General: enable **immutable releases**.
 2. Settings → Environments: create `release`, require the other maintainer as reviewer, and allow only `v*` tags.
-3. Settings → Rules: protect `main` with the four required checks in `docs/ci/allstar/branch_protection.yaml`, signed-off commits, and code-owner review. Add a ruleset on all tags that restricts creating, updating and deleting them, with only the maintainers allowed to bypass it.
+3. Settings → Rules: protect `main` with the required checks `CI passed`, `Dependency review`, `Workflow security (zizmor)`, `CodeQL` and `DCO`, with branches up to date, and one code-owner approval that new commits dismiss and the last pusher can't give. Allow no bypass, not even for admins. Add a ruleset on all tags that restricts creating, updating and deleting them, with only the maintainers allowed to bypass it.
 4. Settings → Code security: enable CodeQL, secret scanning with push protection, Dependabot alerts and security updates, and private vulnerability reporting.
-5. Install the Allstar and DCO GitHub Apps; copy `docs/ci/allstar/` into the org's `.allstar` repository.
+5. Install the DCO GitHub App on affectd/affectd only.
 6. Create a GitHub App with contents and pull-request write access to `homebrew-tap` only; store its ID as the `TAP_APP_ID` variable and its key as the `TAP_APP_PRIVATE_KEY` secret, both in the `release` environment, never at repository level.
 7. Create the `data-watch` issue label.
 8. Install the CodeRabbit GitHub App with "Only select repositories" set to affectd/affectd.
+9. Organisation settings → Authentication security: require two-factor authentication.
