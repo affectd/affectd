@@ -1,0 +1,7 @@
+version: v2
+plugins:
+  # protoc-gen-go is pinned in go.mod, so the generated code matches the
+  # protobuf runtime the module uses.
+  - local: ["go", "tool", "protoc-gen-go"]
+    out: .
+    opt: module=github.com/affectd/affectd

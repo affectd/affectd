@@ -1,0 +1,6 @@
+package datapb
+
+import "unsafe"
+
+// Name is in a file that isn't generated, so unsafe is still rejected.
+var Name = unsafe.StringData("name") // want: gosec
