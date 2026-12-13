@@ -19,6 +19,7 @@ Usage: scripts/check-lint-rules.py
 """
 import collections
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -42,7 +43,11 @@ def golangci(tree, *args):
     # --config is explicit: golangci-lint would otherwise prefer a .golangci.yaml,
     # .json or .toml placed next to .golangci.yml.
     command = ["golangci-lint", *args, "--config", str(tree / ".golangci.yml")]
-    return subprocess.run(command, cwd=tree, capture_output=True, text=True, check=False)
+    # The fixtures are type-checked as Linux, where CI runs this check. Some
+    # call system functions that don't exist elsewhere, such as syscall.Openat,
+    # and a fixture that doesn't compile hides every issue in its package.
+    env = {**os.environ, "GOOS": "linux"}
+    return subprocess.run(command, cwd=tree, env=env, capture_output=True, text=True, check=False)
 
 
 def go_version():
