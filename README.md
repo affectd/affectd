@@ -52,7 +52,7 @@ affectd explain <id>    # what a finding means and what to do
 
 ## Data sources
 
-affectd uses data from [OSV](https://osv.dev), [OpenSSF Malicious Packages](https://github.com/ossf/malicious-packages) and the [GitHub Advisory Database](https://github.com/github/advisory-database), each under its own licence and with attribution. affectd is not affiliated with or endorsed by the OpenSSF, Google or GitHub.
+affectd uses data from [OpenSSF Malicious Packages](https://github.com/ossf/malicious-packages), the [GitHub Advisory Database](https://github.com/advisories), the [Python Packaging Advisory Database](https://github.com/pypa/advisory-database), [OSV](https://osv.dev), CISA's [Known Exploited Vulnerabilities Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) and [Vulnrichment](https://github.com/cisagov/vulnrichment), the [NVD](https://nvd.nist.gov), the [Kubernetes CVE feed](https://kubernetes.io/docs/reference/issues-security/official-cve-feed/) and the [Node.js Security Working Group](https://github.com/nodejs/security-wg), each under its own licence. [NOTICE](NOTICE) lists the licences and attributions. affectd is not affiliated with or endorsed by any of these sources. This product uses the NVD API but is not endorsed or certified by the NVD.
 
 ## Contributing
 

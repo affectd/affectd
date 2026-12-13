@@ -1,0 +1,100 @@
+affectd
+Copyright The affectd authors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The threat-data file that affectd downloads (https://github.com/affectd/data)
+contains material from the sources below. affectd selects records and fields
+from each source, shortens summaries and converts the records to its own
+format, so the material is modified. None of these sources is affiliated with
+affectd or endorses it.
+
+-------------------------------------------------------------------------------
+OpenSSF Malicious Packages
+https://github.com/ossf/malicious-packages
+Licence: Apache License, Version 2.0 (see LICENSE)
+
+-------------------------------------------------------------------------------
+GitHub Advisory Database
+https://github.com/advisories
+Licence: Creative Commons Attribution 4.0 International,
+https://creativecommons.org/licenses/by/4.0/
+
+-------------------------------------------------------------------------------
+Python Packaging Advisory Database
+https://github.com/pypa/advisory-database
+Licence: Creative Commons Attribution 4.0 International,
+https://creativecommons.org/licenses/by/4.0/
+
+-------------------------------------------------------------------------------
+OSV
+https://osv.dev
+Each OSV record keeps the licence of the source it came from. affectd uses
+records from the sources listed in this file. Records that OSV converts from
+NVD and the CVE List are licensed under the Creative Commons Attribution 4.0
+International licence,
+https://github.com/google/osv.dev/blob/master/vulnfeeds/DATA_LICENSE.md
+
+-------------------------------------------------------------------------------
+CISA Known Exploited Vulnerabilities Catalog
+https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+Licence: CC0 1.0 Universal,
+https://www.cisa.gov/sites/default/files/licenses/kev/license.txt
+Use of the information does not authorize you to use the CISA Logo or DHS
+Seal, nor should such use be interpreted as an endorsement by CISA or DHS.
+
+-------------------------------------------------------------------------------
+CISA Vulnrichment
+https://github.com/cisagov/vulnrichment
+Licence: CC0 1.0 Universal,
+https://creativecommons.org/publicdomain/zero/1.0/
+
+-------------------------------------------------------------------------------
+National Vulnerability Database (NVD)
+https://nvd.nist.gov
+Source: National Institute of Standards and Technology. This product uses the
+NVD API but is not endorsed or certified by the NVD.
+
+-------------------------------------------------------------------------------
+Kubernetes Official CVE Feed
+https://kubernetes.io/docs/reference/issues-security/official-cve-feed/
+Copyright The Kubernetes Authors.
+Licence: Creative Commons Attribution 4.0 International,
+https://creativecommons.org/licenses/by/4.0/
+
+-------------------------------------------------------------------------------
+Node.js Security Working Group vulnerability data
+https://github.com/nodejs/security-wg
+
+The MIT License (MIT)
+
+Copyright (c) Node.js Foundation
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE
+
+-------------------------------------------------------------------------------
+CVE Program
+https://www.cve.org
+Copyright (c) 1999-2026, The MITRE Corporation. CVE is a trademark and the
+CVE logo is a registered trademark of The MITRE Corporation.
+CVE Usage: MITRE hereby grants you a perpetual, worldwide, non-exclusive,
+no-charge, royalty-free, irrevocable copyright license to reproduce, prepare
+derivative works of, publicly display, publicly perform, sublicense, and
+distribute Common Vulnerabilities and Exposures (CVE). Any copy you make for
+such purposes is authorized provided that you reproduce MITRE's copyright
+designation and this license in any such copy.
