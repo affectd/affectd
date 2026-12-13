@@ -36,9 +36,9 @@ jobs:
           age=$(( ( $(date +%s) - $(date -d "$published" +%s) ) / 3600 ))
           problem=""
           [ "$age" -le "$MAX_AGE_HOURS" ] || problem="Latest data release $tag is $age hours old; builds should be hourly."
-          gh release download "$tag" --repo "$DATA_REPO" --pattern 'affectd-data.tar.zst*' --dir data
-          cosign verify-blob data/affectd-data.tar.zst \
-            --bundle data/affectd-data.tar.zst.sigstore.json \
+          gh release download "$tag" --repo "$DATA_REPO" --pattern 'affectd-data-v1.pb.zst*' --dir data
+          cosign verify-blob data/affectd-data-v1.pb.zst \
+            --bundle data/affectd-data-v1.pb.zst.sigstore.json \
             --certificate-identity "https://github.com/$DATA_REPO/.github/workflows/build.yml@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             || problem="$problem Signature verification failed for $tag."
