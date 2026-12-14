@@ -26,10 +26,12 @@ func newSigner(t testing.TB) (*datatest.Signer, *verify.Verifier) {
 }
 
 // checkPrintable fails the test if err's text holds a control or invisible
-// character: refusals carry attacker-written text only quoted.
+// character: refusals carry attacker-written text only quoted. Spaces are
+// allowed, because protobuf's errors sometimes put U+00A0 after "proto:" on
+// purpose, so that callers don't parse them.
 func checkPrintable(t *testing.T, err error) {
 	t.Helper()
-	if i := strings.IndexFunc(err.Error(), func(r rune) bool { return !unicode.IsPrint(r) }); i >= 0 {
+	if i := strings.IndexFunc(err.Error(), func(r rune) bool { return !unicode.IsGraphic(r) }); i >= 0 {
 		t.Errorf("error text holds an unprintable character at byte %d: %q", i, err.Error())
 	}
 }
