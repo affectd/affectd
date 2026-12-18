@@ -1,12 +1,14 @@
 package inventory
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 // fuzzNames are the files the npm extractors read, so every one of them
@@ -36,26 +38,7 @@ func fuzzName(tb testing.TB, name string) uint8 {
 // one of the scanner's own errors, so no extractor message quoting the file
 // reaches the user.
 func FuzzExtractNpm(f *testing.F) {
-	fixture := filepath.Join("..", "..", "testdata", "fixtures", "npm-project")
-	for _, seed := range []struct{ name, path string }{
-		{"package-lock.json", "package-lock.json"},
-		{"npm-shrinkwrap.json", "shrinkwrap-app/npm-shrinkwrap.json"},
-		{"pnpm-lock.yaml", "pnpm-app/pnpm-lock.yaml"},
-		{"yarn.lock", "yarn-app/yarn.lock"},
-		{"bun.lock", "bun-app/bun.lock"},
-		{"node_modules/x/package.json", "node_modules/left-pad/package.json"},
-	} {
-		b, err := os.ReadFile(filepath.Join(fixture, filepath.FromSlash(seed.path)))
-		if err != nil {
-			f.Fatal(err)
-		}
-		f.Add(fuzzName(f, seed.name), b)
-	}
-	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"packages":{"node_modules/a":null}}`))
-	f.Add(fuzzName(f, "bun.lock"), []byte(`{"packages":{"a":[]}}`))
-	// A lockfile v1 alias without "@" makes SCALIBR v0.5.4 slice out of range;
-	// the scanner must recover and report it.
-	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"lockfileVersion":1,"dependencies":{"x":{"version":"npm:foo"}}}`))
+	addFuzzSeeds(f)
 
 	exs, err := npmExtractors()
 	if err != nil {
@@ -83,9 +66,38 @@ func FuzzExtractNpm(f *testing.F) {
 			}
 		}
 		for _, e := range res.Errors {
-			if !allowed[e.Err.Error()] {
+			// A file over its limit is refused by safeio before any
+			// extractor sees it.
+			if !allowed[e.Err.Error()] && !errors.Is(e.Err, safeio.ErrTooLarge) {
 				t.Errorf("error %q is not exactly one of the scanner's own", e.Err)
 			}
 		}
 	})
+}
+
+// addFuzzSeeds seeds the fuzzer with each fixture file and with inputs that
+// once crashed an extractor or reach a size limit.
+func addFuzzSeeds(f *testing.F) {
+	fixture := filepath.Join("..", "..", "testdata", "fixtures", "npm-project")
+	for _, seed := range []struct{ name, path string }{
+		{"package-lock.json", "package-lock.json"},
+		{"npm-shrinkwrap.json", "shrinkwrap-app/npm-shrinkwrap.json"},
+		{"pnpm-lock.yaml", "pnpm-app/pnpm-lock.yaml"},
+		{"yarn.lock", "yarn-app/yarn.lock"},
+		{"bun.lock", "bun-app/bun.lock"},
+		{"node_modules/x/package.json", "node_modules/left-pad/package.json"},
+	} {
+		b, err := os.ReadFile(filepath.Join(fixture, filepath.FromSlash(seed.path)))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(fuzzName(f, seed.name), b)
+	}
+	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"packages":{"node_modules/a":null}}`))
+	f.Add(fuzzName(f, "bun.lock"), []byte(`{"packages":{"a":[]}}`))
+	// A lockfile v1 alias without "@" makes SCALIBR v0.5.4 slice out of range;
+	// the scanner must recover and report it.
+	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"lockfileVersion":1,"dependencies":{"x":{"version":"npm:foo"}}}`))
+	// Over package-lock.json's limit, so safeio refuses it.
+	f.Add(fuzzName(f, "package-lock.json"), make([]byte, maxPackageLockSize+1))
 }

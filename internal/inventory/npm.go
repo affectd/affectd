@@ -109,22 +109,21 @@ func (installedManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	// RawMessage defers each field's type, so a name that isn't a string
-	// can't make the whole manifest unreadable.
-	var m struct {
-		Name    json.RawMessage `json:"name"`
-		Version json.RawMessage `json:"version"`
-	}
+	// A map keeps keys exactly as written. Struct fields would also match
+	// "Version" or "VERSION", which npm ignores, so a manifest could show
+	// npm one version and affectd another. RawMessage defers each value's
+	// type, so a name that isn't a string can't make the manifest unreadable.
+	var m map[string]json.RawMessage
 	if err := json.Unmarshal(b, &m); err != nil {
 		return scalibrinv.Inventory{}, err
 	}
 	var version string
-	if json.Unmarshal(m.Version, &version) != nil || version == "" {
+	if json.Unmarshal(m["version"], &version) != nil || version == "" {
 		return scalibrinv.Inventory{}, errNoVersion
 	}
 	pkgs := []*extractor.Package{{Name: dirName, Version: version}}
 	var name string
-	if json.Unmarshal(m.Name, &name) == nil && name != "" && name != dirName {
+	if json.Unmarshal(m["name"], &name) == nil && name != "" && name != dirName {
 		pkgs = append(pkgs, &extractor.Package{Name: name, Version: version})
 	}
 	return scalibrinv.Inventory{Packages: pkgs}, nil

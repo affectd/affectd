@@ -41,6 +41,8 @@ func scanDir(t testing.TB, dir string) *Result {
 var npmProject = []Package{
 	{NPM, "@fakescope/pnpm-only", "1.0.0", []string{"pnpm-app/pnpm-lock.yaml"}},
 	{NPM, "@fakescope/util", "2.1.0", []string{"node_modules/@fakescope/util/package.json", "package-lock.json"}},
+	// A "Version" key, which npm ignores, must not hide the real version.
+	{NPM, "cased-version", "6.6.6", []string{"node_modules/cased-version/package.json"}},
 	{NPM, "chalk", "4.1.2", []string{"node_modules/@fakescope/util/node_modules/chalk/package.json", "package-lock.json"}},
 	{NPM, "chalk", "5.3.0", []string{"node_modules/chalk/package.json", "package-lock.json"}},
 	// Installed in a directory whose manifest claims another name: reported
@@ -190,6 +192,14 @@ func TestInventoryInstalledManifest(t *testing.T) {
 		// JSON.parse, which npm uses, keeps the last of duplicate keys.
 		{"duplicate keys", `{"version":"1.0.0","version":"6.6.6"}`,
 			[]Package{{NPM, "pkg", "6.6.6", []string{"node_modules/pkg/package.json"}}}, nil},
+		// npm reads keys exactly as written, so other spellings are ignored.
+		{"other-case version", `{"name":"pkg","version":"6.6.6","Version":"1.0.0"}`,
+			[]Package{{NPM, "pkg", "6.6.6", []string{"node_modules/pkg/package.json"}}}, nil},
+		{"other-case null version", `{"name":"pkg","version":"6.6.6","VERSION":null}`,
+			[]Package{{NPM, "pkg", "6.6.6", []string{"node_modules/pkg/package.json"}}}, nil},
+		{"other-case name", `{"name":"pkg","NAME":"other","version":"6.6.6"}`,
+			[]Package{{NPM, "pkg", "6.6.6", []string{"node_modules/pkg/package.json"}}}, nil},
+		{"only other-case version", `{"name":"pkg","Version":"1.0.0"}`, nil, ErrUnparsable},
 		{"no version", `{"name":"pkg"}`, nil, ErrUnparsable},
 		{"empty version", `{"name":"pkg","version":""}`, nil, ErrUnparsable},
 		{"version not a string", `{"name":"pkg","version":1}`, nil, ErrUnparsable},

@@ -84,6 +84,25 @@ func TestSafeIOWalkDirCancelled(t *testing.T) {
 	}
 }
 
+// A cancellation during the last callback must still be reported: no later
+// callback is left to notice it.
+func TestSafeIOWalkDirCancelledInLastCallback(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a.txt"), "a")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	err := openRoot(t, dir).WalkDir(ctx, func(name string, _ fs.DirEntry, _ error) error {
+		if name == "a.txt" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("WalkDir error = %v, want context.Canceled", err)
+	}
+}
+
 func TestSafeIOWalkDirCallbackError(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a.txt"), "a")

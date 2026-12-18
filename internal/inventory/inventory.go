@@ -102,12 +102,8 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		}
 		return nil
 	})
-	// A cancellation that lands while the last file is read ends the walk
-	// normally, with only that file's error recorded. The inventory is still
-	// incomplete, so it must not be returned as if it were whole.
-	if err == nil {
-		err = ctx.Err()
-	}
+	// WalkDir reports a cancellation even when it lands while the last file
+	// is read, so an incomplete inventory is never returned as whole.
 	if err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
 	}

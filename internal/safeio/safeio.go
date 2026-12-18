@@ -120,7 +120,7 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 // fn's [fs.DirEntry] describes the entry as it was listed. Open files through
 // [Root.Open], which checks the file it actually opens.
 func (r *Root) WalkDir(ctx context.Context, fn fs.WalkDirFunc) error {
-	return fs.WalkDir(r.root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(r.root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return pathError("walk", name, cerr)
 		}
@@ -129,6 +129,14 @@ func (r *Root) WalkDir(ctx context.Context, fn fs.WalkDirFunc) error {
 		}
 		return fn(name, d, err)
 	})
+	// A cancellation during the last callback leaves no later callback to
+	// notice it.
+	if err == nil {
+		if cerr := ctx.Err(); cerr != nil {
+			err = pathError("walk", ".", cerr)
+		}
+	}
+	return err
 }
 
 // checkOpened returns the size of f, or an error if f isn't a regular file
