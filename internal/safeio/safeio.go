@@ -17,6 +17,8 @@
 //   - Bind mounts and other mount points inside the root are crossed.
 //   - A device node inside the root is opened before it is refused, so a
 //     scan root must never contain /dev.
+//   - [Root.WalkDir] reads each directory's listing whole, so a directory
+//     with millions of entries costs memory in proportion.
 //   - Cancellation is checked between system calls, so it can't interrupt an
 //     open or read that blocks: on an NFS, SMB or FUSE mount, or on a cloud
 //     file, such as one in iCloud Drive, that isn't downloaded yet. Reading
@@ -101,6 +103,40 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 		return nil, pathError("open", name, err)
 	}
 	return &File{ctx: ctx, f: f, name: name, size: size, remaining: limit}, nil
+}
+
+// WalkDir walks the tree under the root in lexical order, calling fn for the
+// root itself (as ".") and for every file and directory below it, as
+// [fs.WalkDir] does. Paths passed to fn are slash-separated and relative to
+// the root.
+//
+// Symlinks are reported to fn but never followed, so a link out of the root
+// can't lead the walk outside it and a link to an ancestor can't loop it. A
+// directory that can't be read is passed to fn with an error that quotes its
+// name; if fn returns nil, the walk skips that directory and continues. The
+// walk stops with ctx's error once ctx is done, and with fn's error if fn
+// returns one other than [fs.SkipDir] or [fs.SkipAll].
+//
+// fn's [fs.DirEntry] describes the entry as it was listed. Open files through
+// [Root.Open], which checks the file it actually opens.
+func (r *Root) WalkDir(ctx context.Context, fn fs.WalkDirFunc) error {
+	err := fs.WalkDir(r.root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return pathError("walk", name, cerr)
+		}
+		if err != nil {
+			err = pathError("walk", name, err)
+		}
+		return fn(name, d, err)
+	})
+	// A cancellation during the last callback leaves no later callback to
+	// notice it.
+	if err == nil {
+		if cerr := ctx.Err(); cerr != nil {
+			err = pathError("walk", ".", cerr)
+		}
+	}
+	return err
 }
 
 // checkOpened returns the size of f, or an error if f isn't a regular file
@@ -224,6 +260,16 @@ func (f *File) Read(p []byte) (int, error) {
 	f.remaining = 0
 	f.err = pathError("read", f.name, ErrTooLarge)
 	return n, f.err
+}
+
+// Stat describes the open file. It reports the file that is being read, even
+// if its name has since been replaced.
+func (f *File) Stat() (fs.FileInfo, error) {
+	info, err := f.f.Stat()
+	if err != nil {
+		return nil, pathError("stat", f.name, err)
+	}
+	return info, nil
 }
 
 // Close closes the file.
