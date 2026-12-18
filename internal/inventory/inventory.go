@@ -1,0 +1,178 @@
+// Package inventory lists what is installed under a scan root: packages from
+// lockfiles and from installed package directories. It parses with
+// OSV-SCALIBR's extractors and reads every file through internal/safeio.
+// Each new ecosystem is another set of extractors here, never a special case
+// in matching.
+//
+// Everything it returns is attacker-written: names, versions and paths come
+// from scanned files. Strip control and invisible characters before display.
+// A package can also ship anything under its own node_modules, as bundled
+// dependencies do, so it can make the scan report packages that aren't really
+// installed: that causes false alarms, never missed packages.
+package inventory
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"slices"
+
+	"github.com/affectd/affectd/internal/safeio"
+)
+
+// Ecosystem is the package ecosystem a package belongs to. Matching keys on
+// it, so the same name in two ecosystems stays two packages.
+type Ecosystem string
+
+// NPM is the npm registry's ecosystem, which yarn, pnpm and bun also install
+// from.
+const NPM Ecosystem = "npm"
+
+// Package is one installed version of a package.
+type Package struct {
+	Ecosystem Ecosystem
+	Name      string
+	Version   string
+	// Locations are the files that list this version, relative to the scan
+	// root with forward slashes, sorted. There is at least one.
+	Locations []string
+}
+
+// FileError is a file the scan couldn't read or parse. The scan carries on
+// without it.
+type FileError struct {
+	Path string // relative to the scan root, with forward slashes
+	Err  error
+}
+
+// Error describes the failure with the file's path quoted, because the path
+// is attacker-written.
+func (e FileError) Error() string { return fmt.Sprintf("%q: %v", e.Path, e.Err) }
+
+// Unwrap returns the cause, so errors.Is sees safeio's and this package's
+// sentinel errors.
+func (e FileError) Unwrap() error { return e.Err }
+
+// Result is what a scan found.
+type Result struct {
+	// Packages are sorted by ecosystem, name and version, one per version.
+	Packages []Package
+	// Errors are the files that were skipped, in the order the walk met them.
+	Errors []FileError
+}
+
+var (
+	// ErrUnparsable means an extractor rejected a file's contents. The
+	// extractor's own message isn't kept, because it can quote the file.
+	ErrUnparsable = errors.New("file could not be parsed")
+	// ErrExtractorPanic means an extractor crashed on a file. The scan
+	// recovers so that one crafted file can't stop protection.
+	ErrExtractorPanic = errors.New("extractor crashed on this file")
+)
+
+// Scan walks root and returns every package its lockfiles and installed
+// package directories list. Files it can't read or parse are reported in
+// Result.Errors and skipped. It returns an error only if the walk itself
+// fails, such as when ctx is done.
+func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
+	exs, err := npmExtractors()
+	if err != nil {
+		return nil, err
+	}
+	return scan(ctx, root, exs)
+}
+
+func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
+	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}}
+	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// Recorded, and the walk goes on past the directory it couldn't
+			// read: one unreadable directory mustn't end the scan.
+			s.errors = append(s.errors, FileError{path, err})
+			return nil //nolint:nilerr // the error is kept in s.errors
+		}
+		// Symlinks aren't followed: whatever they point to inside the root
+		// is reached by the walk itself. Directories, FIFOs, sockets and
+		// devices hold no packages.
+		if d.Type().IsRegular() {
+			s.scanFile(ctx, path, d)
+		}
+		return nil
+	})
+	// A cancellation that lands while the last file is read ends the walk
+	// normally, with only that file's error recorded. The inventory is still
+	// incomplete, so it must not be returned as if it were whole.
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inventory: %w", err)
+	}
+	return s.result(), nil
+}
+
+// key identifies one installed version.
+type key struct {
+	ecosystem     Ecosystem
+	name, version string
+}
+
+type scanner struct {
+	root       *safeio.Root
+	extractors []ecosystemExtractor
+	found      map[key]map[string]bool // version → the files that list it
+	errors     []FileError
+}
+
+// scanFile runs every extractor that wants the file at path.
+func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
+	api := fileAPI{path: path, d: d}
+	for _, ex := range s.extractors {
+		wanted, err := fileRequired(ex, api)
+		if err != nil {
+			s.errors = append(s.errors, FileError{path, err})
+			continue
+		}
+		if !wanted {
+			continue
+		}
+		pkgs, err := extract(ctx, s.root, ex, path)
+		if err != nil {
+			s.errors = append(s.errors, FileError{path, err})
+		}
+		for _, p := range pkgs {
+			s.add(p, path)
+		}
+	}
+}
+
+func (s *scanner) add(p Package, path string) {
+	k := key{p.Ecosystem, p.Name, p.Version}
+	if s.found[k] == nil {
+		s.found[k] = map[string]bool{}
+	}
+	s.found[k][path] = true
+}
+
+func (s *scanner) result() *Result {
+	pkgs := make([]Package, 0, len(s.found))
+	for k, paths := range s.found {
+		pkgs = append(pkgs, Package{
+			Ecosystem: k.ecosystem,
+			Name:      k.name,
+			Version:   k.version,
+			Locations: slices.Sorted(maps.Keys(paths)),
+		})
+	}
+	slices.SortFunc(pkgs, func(a, b Package) int {
+		return cmp.Or(
+			cmp.Compare(a.Ecosystem, b.Ecosystem),
+			cmp.Compare(a.Name, b.Name),
+			cmp.Compare(a.Version, b.Version),
+		)
+	})
+	return &Result{Packages: pkgs, Errors: s.errors}
+}
