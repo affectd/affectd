@@ -118,6 +118,10 @@ func TestNamedByFolder(t *testing.T) {
 		// VS Code renames a folder before it deletes it.
 		{"pub.name-1.2.3.1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-win32-x64.-1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
+		// A folder renamed to another case still works on Windows and macOS.
+		{"PUB.NAME-1.2.3-WIN32-X64", names{{"pub.name", "1.2.3"}}},
+		{"PUB.NAME-V1.2.3-Universal", names{{"pub.name", "V1.2.3"}}},
+		{"PUB.NAME-1.2.3.1A2B3C.VSCTMP", names{{"pub.name", "1.2.3"}}},
 		{"pub.na\nme-1.2.3", names{{"pub.na\nme", "1.2.3"}}},
 		{"pub.name", nil},
 		{"pub.name-1.2", nil},

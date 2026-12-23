@@ -197,20 +197,21 @@ func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 
 var errNoName = errors.New("package.json has no name")
 
+// These ignore case for the same reason as isEditorFolder.
 var (
 	// removedSuffix is what VS Code adds to a folder's name before it deletes
 	// the folder. One stays behind if the deletion is interrupted.
-	removedSuffix = regexp.MustCompile(`\.-?[0-9a-f]+\.vsctmp$`)
+	removedSuffix = regexp.MustCompile(`(?i)\.-?[0-9a-f]+\.vsctmp$`)
 	// platformSuffix is the platform that a folder's name ends in if the
 	// extension has a build for each. It lists the ones that VS Code has, or
 	// had, because any other suffix is a pre-release tag, which Open VSX
 	// allows, and belongs to the version. A tag spelled like a platform isn't
 	// lost: Open VSX gives every extension a platform, so the folder of
 	// version 1.2.3-web ends in -web-universal.
-	platformSuffix = regexp.MustCompile(`-(?:(?:win32|linux|alpine|darwin)-(?:x64|arm64|armhf|ia32)|web|universal|unknown|undefined)$`)
+	platformSuffix = regexp.MustCompile(`(?i)-(?:(?:win32|linux|alpine|darwin)-(?:x64|arm64|armhf|ia32)|web|universal|unknown|undefined)$`)
 	// versionStart matches where a version can start in a folder's name,
 	// with the prefixes that VS Code's version parser ignores.
-	versionStart = regexp.MustCompile(`-[v=\s]*\d+\.\d+\.\d+`)
+	versionStart = regexp.MustCompile(`(?i)-[v=\s]*\d+\.\d+\.\d+`)
 )
 
 // namedByFolder returns the extension that the folder at the slash-separated
