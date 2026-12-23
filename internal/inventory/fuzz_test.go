@@ -302,14 +302,37 @@ func extractMCP(t *testing.T, name string, data []byte) (mcpServers, error) {
 		t.Fatal(err)
 	}
 	found := mcpServers{}
-	_, err = runExtract(t.Context(), mcpConfig{found}, &filesystem.ScanInput{Path: name, Info: info, Reader: bytes.NewReader(data)})
+	_, err = runExtract(t.Context(), mcpConfig{found: found}, &filesystem.ScanInput{Path: name, Info: info, Reader: bytes.NewReader(data)})
 	return found, err
+}
+
+var (
+	keptCommand = regexp.MustCompile(`^([A-Za-z]:)?[^\s=:"'<>()\[\],;|&]*$`)
+	keptAddress = regexp.MustCompile(`^((https?|wss?)://[^/\\?#@\s]+|\$\{(env:)?\w+\}|…)?$`)
+	// keptSpecial is what a kept command may hold besides that.
+	keptSpecial = strings.NewReplacer("Program Files (x86)", "", "Program Files", "", "Application Support", "", "${env:", "")
+)
+
+// keepsTooMuch reports whether what is kept of a server's command and URL holds
+// anything that isn't known to be safe.
+func keepsTooMuch(command, url string) bool {
+	return !keptCommand.MatchString(keptSpecial.Replace(command)) || !keptAddress.MatchString(url)
+}
+
+// plainServerNames returns the names in the last "mcpServers" of data, or none
+// if data isn't plain JSON.
+func plainServerNames(data []byte) []string {
+	var config, servers map[string]json.RawMessage
+	if json.Unmarshal(data, &config) != nil || json.Unmarshal(config["mcpServers"], &servers) != nil {
+		return nil
+	}
+	return slices.Collect(maps.Keys(servers))
 }
 
 // FuzzExtractMCP feeds attacker-written bytes to the MCP extractor. Whatever
 // the bytes, it must finish, keep nothing of a command or a URL but what is
 // known to be safe, and fail only with the scanner's own errors. If the file is
-// plain JSON, a simple reader of it must find servers of the same names.
+// plain JSON, a simple reader of it must find no name that is missing here.
 func FuzzExtractMCP(f *testing.F) {
 	for i, file := range []string{".cursor/mcp.json", ".claude.json", "projects/shop/.mcp.json"} {
 		b, err := os.ReadFile(filepath.Join(mcpFixture, filepath.FromSlash(file)))
@@ -329,10 +352,6 @@ func FuzzExtractMCP(f *testing.F) {
 	for _, sentinel := range []error{ErrUnparsable, ErrIncomplete} {
 		allowed[mcpConfig{}.Name()+": "+sentinel.Error()] = true
 	}
-	command := regexp.MustCompile(`^[^\s=:"'<>()\[\],;|&]*$`)
-	address := regexp.MustCompile(`^((https?|wss?)://[^/\\?#@\s]+|\$\{(env:)?\w+\}|…)?$`)
-	// What a kept command may hold besides that.
-	known := strings.NewReplacer("Program Files (x86)", "", "Program Files", "", "Application Support", "", "${env:", "")
 
 	f.Fuzz(func(t *testing.T, which uint8, data []byte) {
 		name := mcpFuzzFiles[int(which)%len(mcpFuzzFiles)]
@@ -340,21 +359,16 @@ func FuzzExtractMCP(f *testing.F) {
 		names := map[string]bool{}
 		for s := range servers {
 			names[s.Name] = true
-			program := s.Command
-			if len(program) > 2 && program[1] == ':' {
-				program = program[2:] // a Windows drive
-			}
-			if s.Source != name || !command.MatchString(known.Replace(program)) || !address.MatchString(s.URL) {
+			if s.Source != name || keepsTooMuch(s.Command, s.URL) {
 				t.Errorf("server %+q isn't from %q or keeps too much", s, name)
 			}
 		}
 		if err != nil && !allowed[err.Error()] {
 			t.Errorf("error %q is not exactly one of the scanner's own", err)
 		}
-		var config, want map[string]json.RawMessage
-		if name == mcpFuzzFiles[0] && json.Unmarshal(data, &config) == nil && json.Unmarshal(config["mcpServers"], &want) == nil {
-			if got, want := slices.Sorted(maps.Keys(names)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, want) {
-				t.Errorf("servers are called %q, want %q", got, want)
+		for _, server := range plainServerNames(data) {
+			if !names[mcpName(server)] {
+				t.Errorf("no server is called %q", server)
 			}
 		}
 	})
@@ -389,6 +403,7 @@ func FuzzMCPSecret(f *testing.F) {
 		servers := map[string]any{
 			"every field":      server,
 			"value in command": map[string]string{"command": "KEY=" + value + " npx"},
+			"https://user:x@mcp.example.com/?key=" + secret: map[string]string{"command": "npx"},
 			"command is a list": map[string]any{
 				"command": []string{"npx", value},
 			},
@@ -404,6 +419,8 @@ func FuzzMCPSecret(f *testing.F) {
 		}
 		if !strings.Contains(value, "}") {
 			servers["default"] = map[string]string{"command": "./x${KEY:-" + value + "}", "url": "https://a${KEY:-" + value + "}.example.com"}
+			servers["nested default"] = map[string]string{"command": "./x${A:-${B}" + value + "}", "url": "https://a${A:-${B}" + value + "}.example.com"}
+			servers["leading nested default"] = map[string]string{"command": "${A:-${B}" + value + "}", "url": "${A:-https://${B}" + value + "}.example.com"}
 		}
 		config, err := json.Marshal(map[string]any{
 			"mcpServers": servers,

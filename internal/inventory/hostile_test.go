@@ -5,9 +5,12 @@ package inventory
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -178,6 +181,50 @@ func TestInventoryMCPHostile(t *testing.T) {
 		if want, ok := wantErrs[e.Path]; !ok || want != nil && !errors.Is(e, want) {
 			t.Errorf("unexpected error %v", e)
 		}
+	}
+}
+
+// Links to one file cost nothing to make, so all of them together may have only
+// what one file may.
+func TestInventoryMCPLinkLimits(t *testing.T) {
+	dir := t.TempDir()
+	var servers strings.Builder
+	servers.WriteString(`{"mcpServers":{"0":{"command":"npx"}`)
+	for i := 1; i < maxMCPServers/2; i++ {
+		fmt.Fprintf(&servers, `,"%d":{"command":"npx"}`, i)
+	}
+	servers.WriteString("}}")
+	big := `{"mcpServers":{}}` + strings.Repeat(" ", maxMCPConfigSize/2)
+	fakemachine.WriteFiles(t, dir, map[string]string{"servers": servers.String(), "big": big, "z/.mcp.json": servers.String()})
+	link := func(target, dirName string) {
+		if err := os.Mkdir(filepath.Join(dir, dirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", target), filepath.Join(dir, dirName, ".mcp.json")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link("servers", "a1")
+	link("servers", "a2")
+	link("servers", "a3") // no servers are left for it
+	link("big", "b1")
+	link("big", "b2") // no size is left for it
+
+	res := scanDir(t, dir)
+
+	// A file that isn't a link has limits of its own.
+	if want := maxMCPServers + maxMCPServers/2; len(res.MCPServers) != want {
+		t.Errorf("got %d servers, want %d", len(res.MCPServers), want)
+	}
+	var paths []string
+	for _, e := range res.Errors {
+		if !errors.Is(e, ErrIncomplete) {
+			t.Errorf("unexpected error %v", e)
+		}
+		paths = append(paths, e.Path)
+	}
+	if want := []string{"a3/.mcp.json", "b2/.mcp.json"}; !slices.Equal(paths, want) {
+		t.Errorf("errors are for %q, want %q", paths, want)
 	}
 }
 

@@ -11,6 +11,9 @@ var errUnclearComment = errors.New("comment with a line break that isn't one eve
 // blankJSONExtras overwrites the comments in b with spaces, and the commas
 // before a closing bracket, so that a JSON parser can read what is left. Plain
 // JSON is unchanged, since neither can occur in it outside a string.
+//
+// github.com/tidwall/jsonc, which SCALIBR uses, does the same but accepts the
+// comments that errUnclearComment is about, and so could hide a server.
 func blankJSONExtras(b []byte) error {
 	comma := -1 // a comma with nothing after it yet but space and comments
 	for i := 0; i < len(b); {

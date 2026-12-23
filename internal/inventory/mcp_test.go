@@ -179,12 +179,21 @@ func TestInventoryMCPConfig(t *testing.T) {
 			[]MCPServer{{Name: "good", URL: "https://a.example", Source: file}}, nil},
 		{"disabled", `{"mcpServers":{"good":{"disabled":true,"command":"npx"}}}`, []MCPServer{good}, nil},
 
-		// The tools read keys exactly as written, and the last of two.
+		// The tools read keys exactly as written.
 		{"other-case keys", `{"mcpServers":{"good":{"command":"npx","Command":"node","URL":"https://a.example"}},"MCPServers":{"x":{"command":"node"}}}`, []MCPServer{good}, nil},
 		{"duplicate field", `{"mcpServers":{"good":{"command":"node","command":"npx"}}}`, []MCPServer{good}, nil},
 		{"duplicate field without a value", `{"mcpServers":{"bad":{"command":"npx","command":null}}}`, []MCPServer{bad}, ErrIncomplete},
-		{"duplicate server", `{"mcpServers":{"good":{"command":"node"},"good":{"command":"npx"}}}`, []MCPServer{good}, nil},
-		{"duplicate mcpServers", `{"mcpServers":{"x":{"command":"node"}},"mcpServers":{"good":{"command":"npx"}}}`, []MCPServer{good}, nil},
+		{"duplicate server", `{"mcpServers":{"good":{"command":"node"},"good":{"command":"npx"}}}`,
+			[]MCPServer{{Name: "good", Command: "node", Source: file}, good}, nil},
+		{"duplicate mcpServers", `{"mcpServers":{"x":{"command":"node"}},"mcpServers":{"good":{"command":"npx"}}}`,
+			[]MCPServer{good, {Name: "x", Command: "node", Source: file}}, nil},
+		{"duplicate server cut short", `{"mcpServers":{"good":{"command":"npx"},"good":{"command":`, []MCPServer{good}, ErrUnparsable},
+		{"duplicate mcpServers cut short", `{"mcpServers":{"good":{"command":"npx"}},"mcpServers":{`, []MCPServer{good}, ErrUnparsable},
+		{"prototype", `{"__proto__":{"mcpServers":{"x":{"command":"node"}}},"mcpServers":{"good":{"command":"npx"}}}`, []MCPServer{good}, ErrIncomplete},
+		{"name is a URL", `{"mcpServers":{"https://a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
+			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+		{"huge name", `{"mcpServers":{"` + strings.Repeat("a", maxMCPValueSize+1) + `":{"command":"npx"}}}`,
+			[]MCPServer{{Name: "…", Command: "npx", Source: file}}, nil},
 		{"escaped keys", `{"mcp\u0053ervers":{"g\u006fod":{"c\u006fmmand":"npx"}}}`, []MCPServer{good}, nil},
 
 		{"comments", "// a\n{/* b */\"mcpServers\"/**/:{//c\r\n\"good\":{\"command\":\"npx\"}}}// d", []MCPServer{good}, nil},
@@ -222,6 +231,7 @@ func TestInventoryMCPConfig(t *testing.T) {
 func TestInventoryMCPClaudeState(t *testing.T) {
 	const file = ".claude.json"
 	good := MCPServer{Name: "good", Command: "npx", Source: file, Project: "/p"}
+	other := MCPServer{Name: "x", Command: "node", Source: file, Project: "/p"}
 	tests := []struct {
 		name    string
 		config  string
@@ -233,9 +243,12 @@ func TestInventoryMCPClaudeState(t *testing.T) {
 			[]MCPServer{{Name: "good", Command: "npx", Source: file}, good}, nil},
 		{"project not an object", `{"projects":{"/q":1,"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good}, ErrIncomplete},
 		{"projects not an object", `{"projects":[]}`, nil, ErrIncomplete},
-		{"duplicate project", `{"projects":{"/p":{"mcpServers":{"x":{"command":"node"}}},"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good}, nil},
-		{"duplicate project without servers", `{"projects":{"/p":{"mcpServers":{"x":{"command":"node"}}},"/p":{}}}`, nil, nil},
-		{"duplicate projects", `{"projects":{"/q":{"mcpServers":{"x":{"command":"node"}}}},"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good}, nil},
+		{"duplicate project", `{"projects":{"/p":{"mcpServers":{"x":{"command":"node"}}},"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good, other}, nil},
+		{"duplicate project without servers", `{"projects":{"/p":{"mcpServers":{"x":{"command":"node"}}},"/p":{}}}`, []MCPServer{other}, nil},
+		{"duplicate projects", `{"projects":{"/q":{"mcpServers":{"x":{"command":"node"}}}},"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`,
+			[]MCPServer{good, {Name: "x", Command: "node", Source: file, Project: "/q"}}, nil},
+		{"huge folder", `{"projects":{"` + strings.Repeat("a", maxMCPValueSize+1) + `":{"mcpServers":{"good":{"command":"npx"}}}}}`,
+			[]MCPServer{{Name: "good", Command: "npx", Source: file, Project: "…"}}, nil},
 		{"cut short", `{"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}`, []MCPServer{good}, ErrUnparsable},
 	}
 	for _, tt := range tests {
@@ -264,6 +277,13 @@ func TestInventoryMCPUnwrapped(t *testing.T) {
 			[]MCPServer{good, {Name: "web", URL: "https://a.example", Source: file}}, nil},
 		{"not all servers", `{"$schema":"x","meta":{"a":1},"good":{"command":"npx"}}`, []MCPServer{good}, nil},
 		{"mcpServers wins", `{"x":{"command":"node"},"mcpServers":{"good":{"command":"npx"}},"y":{"command":"node"}}`, []MCPServer{good}, nil},
+		// Claude Code takes these for no mcpServers, wherever they are.
+		{"mcpServers is null", `{"mcpServers":null,"good":{"command":"npx"}}`, []MCPServer{good}, nil},
+		{"mcpServers is null at the end", `{"good":{"command":"npx"},"mcpServers":null}`, []MCPServer{good}, nil},
+		{"last mcpServers is null", `{"mcpServers":{},"good":{"command":"npx"},"mcpServers":null}`, []MCPServer{good}, nil},
+		{"mcpServers is false", `{"mcpServers":false,"good":{"command":"npx"}}`, []MCPServer{good}, ErrIncomplete},
+		{"mcpServers is 0", `{"good":{"command":"npx"},"mcpServers":0}`, []MCPServer{good}, ErrIncomplete},
+		{"mcpServers is blank", `{"mcpServers":"","good":{"command":"npx"}}`, []MCPServer{good}, ErrIncomplete},
 		{"mcpServers is empty", `{"x":{"command":"node"},"mcpServers":{}}`, nil, nil},
 		{"cut short", `{"good":{"command":"npx"},`, []MCPServer{good}, ErrUnparsable},
 	}
@@ -339,7 +359,10 @@ func TestMCPProgram(t *testing.T) {
 		{"${CLAUDE_PROJECT_DIR:-.}/x", "./x"},
 		{"${BIN:-npx --token FAKE-npm-token-0000}", "npx…"},
 		{"./x-${TOKEN:-FAKE-npm-token-0000}/y", "./x-${TOKEN}/y"},
-		{"${A:-${B:-npx}}", "${B}"},
+		{"${A:-${B:-npx}}", "…"}, // where the default ends depends on the reader
+		{"./x${A:-${B}FAKE-npm-token-0000}", "…"},
+		{"${A:-${B}FAKE-npm-token-0000}", "…"},
+		{"./x${A:-{}FAKE-npm-token-0000}", "…"},
 		{"${TOKEN", "$…"},
 		{"", ""},
 		{" \t", ""},
@@ -376,6 +399,7 @@ func TestMCPAddress(t *testing.T) {
 		{" ht\ntps://mcp.exa\tmple.com/ ", "https://mcp.example.com"},
 		// Variables, whose default value can be a secret.
 		{"${BASE_URL}/mcp", "${BASE_URL}"},
+		{"https://a${A:-${B}FAKE-npm-token-0000}.example.com", "…"},
 		{"${env:BASE_URL}", "${env:BASE_URL}"},
 		{"${BASE_URL:-https://mcp.example.com/x}/mcp", "https://mcp.example.com"},
 		{"https://${HOST}:${PORT}/mcp", "https://${HOST}:${PORT}"},

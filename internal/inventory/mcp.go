@@ -25,7 +25,8 @@ import (
 // the headers, the arguments, or any part of a URL. So an MCPServer keeps only
 // parts that are known not to be one, and says where the rest is.
 type MCPServer struct {
-	// Name is what the configuration calls the server.
+	// Name is what the configuration calls the server. If that is a URL, only
+	// the part that URL would hold is kept.
 	Name string
 	// Command is the program that the tool starts, without its arguments. It
 	// is empty for a server that the tool connects to. It ends in "…" if the
@@ -49,14 +50,15 @@ const (
 	// maxMCPConfigSize is large because Claude Code keeps more than servers in
 	// .claude.json. It is usually under a megabyte, but versions that also kept
 	// the prompt history there left files of 65 MB and more. The worst case
-	// measured on crafted files takes 2 seconds and twice the file's size in
-	// memory.
+	// measured on crafted files takes 2 seconds and four times the file's size
+	// in memory.
 	maxMCPConfigSize = 64 << 20
-	// maxMCPServers is how many servers are read from one file. The file's
+	// maxMCPServers is how many servers are read from one file, or through all
+	// links together. The file's
 	// size alone would allow millions.
 	maxMCPServers = 10_000
-	// maxMCPValueSize bounds the commands and URLs that are looked at. Paths
-	// and hosts are shorter. A longer value isn't cut to size, because the
+	// maxMCPValueSize bounds the names, folders, commands and URLs that are
+	// looked at. Real ones are shorter. A longer value isn't cut to size, because the
 	// host in what is left could be the start of a password.
 	maxMCPValueSize = 2 << 10
 )
@@ -64,6 +66,9 @@ const (
 // mcpConfigFiles are the ends of the paths that the tools read MCP servers
 // from. Each is in a home directory or a project, and is matched anywhere
 // under the scan root, which can hold several of both.
+//
+// Claude Code also starts servers from places that aren't read: a plugin's
+// plugin.json and bundles, and the front matter of an agent's Markdown file.
 var mcpConfigFiles = []string{
 	// Claude Code: a project's or a plugin's servers, then the user's own.
 	".mcp.json",
@@ -106,8 +111,7 @@ func endsInPath(p, end string) bool {
 // can't find those by itself: it reaches what the link points to, but under a
 // name that doesn't say what it is.
 func linkedMCPConfigs(p string, d fs.DirEntry) []string {
-	// Windows junctions are irregular files.
-	if d.Type()&(fs.ModeSymlink|fs.ModeIrregular) == 0 {
+	if !isLink(d.Type()) {
 		return nil
 	}
 	var configs []string
@@ -119,6 +123,12 @@ func linkedMCPConfigs(p string, d fs.DirEntry) []string {
 		}
 	}
 	return configs
+}
+
+// isLink reports whether a file of this mode is a link. Windows junctions are
+// irregular files.
+func isLink(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
 // mcpServers is the set of servers found in one scan.
@@ -136,31 +146,65 @@ func (s mcpServers) sorted() []MCPServer {
 	})
 }
 
-// mcpExtractor returns the extractor for MCP servers. It adds them to found
-// and never returns a package, because a server has no version or ecosystem.
+// mcpExtractors returns the extractors for MCP servers: one for the files that
+// the walk finds, and one for those behind links. They add the servers to found
+// and never return a package, because a server has no version or ecosystem.
 //
 // SCALIBR has no extractor for them.
-func mcpExtractor(found mcpServers) ecosystemExtractor {
-	return ecosystemExtractor{fileExtractor: mcpConfig{found}, maxSize: maxMCPConfigSize}
+func mcpExtractors(found mcpServers) []ecosystemExtractor {
+	return []ecosystemExtractor{
+		{fileExtractor: mcpConfig{found: found}, maxSize: maxMCPConfigSize},
+		{fileExtractor: mcpConfig{found: found, links: &mcpLinkLimits{size: maxMCPConfigSize, servers: maxMCPServers}}, maxSize: maxMCPConfigSize},
+	}
 }
 
-type mcpConfig struct{ found mcpServers }
+type mcpConfig struct {
+	found mcpServers
+	// links is what may still be read through links, or nil for the extractor
+	// that reads no links.
+	links *mcpLinkLimits
+}
+
+// mcpLinkLimits are for all the links of a scan together, and start at what one
+// file may have. A link takes no space, so thousands of them to one large file
+// could otherwise keep the scan busy for hours.
+type mcpLinkLimits struct {
+	size    int64
+	servers int
+}
 
 func (mcpConfig) Name() string { return "affectd/mcp-config" }
 
-func (mcpConfig) FileRequired(api filesystem.FileAPI) bool {
+func (m mcpConfig) FileRequired(api filesystem.FileAPI) bool {
 	p := api.Path()
-	return slices.ContainsFunc(mcpConfigFiles, func(file string) bool { return endsInPath(p, file) })
+	// The walk asks this about every file, and few get past the first check.
+	if !strings.EqualFold(path.Ext(p), ".json") ||
+		!slices.ContainsFunc(mcpConfigFiles, func(file string) bool { return endsInPath(p, file) }) {
+		return false
+	}
+	info, err := api.Stat()
+	return (err == nil && isLink(info.Mode())) == (m.links != nil)
 }
 
 func (m mcpConfig) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	size, limit := input.Info.Size(), maxMCPServers
+	if m.links != nil {
+		if size > m.links.size {
+			return scalibrinv.Inventory{}, ErrIncomplete
+		}
+		m.links.size -= size
+		limit = m.links.servers
+	}
 	// At its full size from the start, so that a large file isn't copied each
 	// time the buffer grows.
-	buf := bytes.NewBuffer(make([]byte, 0, input.Info.Size()+bytes.MinRead))
+	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
 	if _, err := buf.ReadFrom(input.Reader); err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	servers, err := parseMCPConfig(buf.Bytes(), path.Base(input.Path))
+	servers, left, err := parseMCPConfig(buf.Bytes(), path.Base(input.Path), limit)
+	if m.links != nil {
+		m.links.servers = left
+	}
 	for _, s := range servers {
 		s.Source = input.Path
 		m.found[s] = true
@@ -171,133 +215,110 @@ func (m mcpConfig) Extract(_ context.Context, input *filesystem.ScanInput) (scal
 var errTrailingData = errors.New("data after the JSON value")
 
 // parseMCPConfig returns the servers in b, the contents of a file with this
-// base name. It changes b. The servers come without their Source, and those
-// before an error are returned with it.
-func parseMCPConfig(b []byte, base string) ([]MCPServer, error) {
+// base name, and how many more it could have read before the limit. It changes
+// b. The servers come without their Source, and those before an error are
+// returned with it.
+func parseMCPConfig(b []byte, base string, limit int) (servers []MCPServer, left int, err error) {
 	b = bytes.TrimPrefix(b, []byte("\ufeff"))
 	if err := blankJSONExtras(b); err != nil {
-		return nil, err
+		return nil, limit, err
 	}
 	if len(bytes.TrimSpace(b)) == 0 {
-		return nil, nil // the tools take an empty file for no servers
+		return nil, limit, nil // the tools take an empty file for no servers
 	}
-	p := mcpParser{dec: jsontext.NewDecoder(bytes.NewBuffer(b),
+	p := mcpParser{left: limit, dec: jsontext.NewDecoder(bytes.NewBuffer(b),
 		// As JavaScript's JSON.parse does.
 		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
-	servers, err := p.file(base)
-	if err != nil {
-		return servers, err
+	err = p.file(base)
+	if err == nil {
+		if _, end := p.dec.ReadToken(); !errors.Is(end, io.EOF) {
+			err = errTrailingData
+		} else if p.incomplete {
+			err = ErrIncomplete
+		}
 	}
-	if _, err := p.dec.ReadToken(); !errors.Is(err, io.EOF) {
-		return servers, errTrailingData
-	}
-	if p.incomplete {
-		return servers, ErrIncomplete
-	}
-	return servers, nil
+	return p.found, p.left, err
 }
 
 // mcpParser reads a configuration one token at a time and keeps nothing but
-// the servers, so that a crafted file costs no more memory than its size. Keys
-// count only as they are written, and the last of two wins, as in the tools.
+// the servers, so that a crafted file can't multiply the memory it takes. Keys
+// count only as they are written, as in the tools. If an object has two members
+// of the same name, the servers of both are found: most parsers use the last,
+// but some merge them.
 type mcpParser struct {
-	dec *jsontext.Decoder
-	// entries is how many servers were read.
-	entries int
+	dec   *jsontext.Decoder
+	found []MCPServer
+	// left is how many more servers may be read.
+	left int
 	// incomplete is whether something isn't what it has to be to hold a
 	// server.
 	incomplete bool
 }
 
-// serversByName are the servers of one object. An entry is several if it has
-// both a command and an address, since the tools differ in which they use.
-type serversByName map[string][]MCPServer
-
-// appendTo appends the servers, which are for project, to list.
-func (s serversByName) appendTo(list []MCPServer, project string) []MCPServer {
-	for _, servers := range s {
-		for _, server := range servers {
-			server.Project = project
-			list = append(list, server)
-		}
-	}
-	return list
-}
-
 // file reads the whole configuration.
-func (p *mcpParser) file(base string) ([]MCPServer, error) {
+func (p *mcpParser) file(base string) error {
 	isState := strings.EqualFold(base, ".claude.json")
 	mayUnwrap := strings.EqualFold(base, ".mcp.json")
-	var wrapped serversByName
-	unwrapped := serversByName{}
-	projects := map[string]serversByName{}
-	err := p.members(func(key string) (err error) {
+	wrapped := false
+	var unwrapped []MCPServer
+	err := p.members(func(key string) error {
 		switch {
 		case key == "mcpServers":
-			mayUnwrap = false
-			wrapped, err = p.servers()
+			// Claude Code takes null, false, 0 and "" for no "mcpServers".
+			wrapped = p.dec.PeekKind() == jsontext.KindBeginObject
+			return p.servers("")
 		case key == "projects" && isState:
-			clear(projects)
-			err = p.projects(projects)
+			return p.members(p.project)
 		case mayUnwrap && p.dec.PeekKind() == jsontext.KindBeginObject:
 			// A plugin may leave out "mcpServers" and have its servers here.
 			// Anything else here isn't a broken server.
-			unwrapped[key], err = p.server(key)
+			servers, err := p.server(key, "")
+			unwrapped = append(unwrapped, servers...)
+			return err
 		default:
-			err = p.dec.SkipValue()
+			return p.dec.SkipValue()
 		}
-		return err
 	})
-	if mayUnwrap {
-		wrapped = unwrapped
+	if !wrapped {
+		p.found = append(p.found, unwrapped...)
 	}
-	servers := wrapped.appendTo(nil, "")
-	for project, byName := range projects {
-		servers = byName.appendTo(servers, project)
-	}
-	return servers, err
+	return err
 }
 
-// projects reads .claude.json's "projects" object into byProject.
-func (p *mcpParser) projects(byProject map[string]serversByName) error {
-	return p.members(func(project string) error {
-		delete(byProject, project)
-		return p.members(func(key string) error {
-			if key != "mcpServers" {
-				return p.dec.SkipValue()
-			}
-			servers, err := p.servers()
-			byProject[project] = servers
-			if len(servers) == 0 {
-				delete(byProject, project) // or a file could hold millions
-			}
-			return err
-		})
+// project reads the entry of one project in .claude.json.
+func (p *mcpParser) project(folder string) error {
+	if len(folder) > maxMCPValueSize {
+		folder = leftOut // or each of its servers could come with megabytes
+	}
+	return p.members(func(key string) error {
+		if key != "mcpServers" {
+			return p.dec.SkipValue()
+		}
+		return p.servers(folder)
 	})
 }
 
 // servers reads an "mcpServers" object. An entry that can't be a server is
-// returned too, by its name alone.
-func (p *mcpParser) servers() (serversByName, error) {
-	found := serversByName{}
-	err := p.members(func(name string) error {
-		servers, err := p.server(name)
+// found too, by its name alone.
+func (p *mcpParser) servers(project string) error {
+	return p.members(func(name string) error {
+		servers, err := p.server(name, project)
 		if len(servers) == 0 && err == nil {
 			p.incomplete = true
-			servers = []MCPServer{{Name: name}}
+			servers = []MCPServer{{Name: mcpName(name), Project: project}}
 		}
-		found[name] = servers
+		p.found = append(p.found, servers...)
 		return err
 	})
-	return found, err
 }
 
-// server reads the entry called name.
-func (p *mcpParser) server(name string) ([]MCPServer, error) {
-	if p.entries == maxMCPServers {
+// server reads the entry called name. It is several servers if it has both a
+// command and an address, since the tools differ in which they use.
+func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
+	if p.left == 0 {
 		return nil, ErrIncomplete
 	}
-	p.entries++
+	p.left--
 	var command, url, serverURL string
 	err := p.members(func(key string) (err error) {
 		switch key {
@@ -312,13 +333,18 @@ func (p *mcpParser) server(name string) ([]MCPServer, error) {
 		}
 		return err
 	})
+	server := MCPServer{Name: mcpName(name), Project: project}
 	var servers []MCPServer
 	if program := mcpProgram(command); program != "" {
-		servers = append(servers, MCPServer{Name: name, Command: program})
+		s := server
+		s.Command = program
+		servers = append(servers, s)
 	}
 	for _, u := range []string{url, serverURL} {
 		if address := mcpAddress(u); address != "" {
-			servers = append(servers, MCPServer{Name: name, URL: address})
+			s := server
+			s.URL = address
+			servers = append(servers, s)
 		}
 	}
 	return servers, err
@@ -340,6 +366,10 @@ func (p *mcpParser) members(read func(key string) error) error {
 		key, err := p.text()
 		if err != nil {
 			return err
+		}
+		if key == "__proto__" {
+			// In some JavaScript parsers its members become the object's own.
+			p.incomplete = true
 		}
 		if err := read(key); err != nil {
 			return err
@@ -381,6 +411,9 @@ var (
 	// if the variable isn't set.
 	leadingDefault = regexp.MustCompile(`^\$\{\w+:-([^}]*)\}`)
 	otherDefault   = regexp.MustCompile(`\$\{(\w+):-[^}]*\}`)
+	// unclearDefault matches the start of a default value that holds a "{", so
+	// that the first "}" may not be its end.
+	unclearDefault = regexp.MustCompile(`\$\{\w+:-[^}]*\{`)
 )
 
 // mcpVariable matches the name of an environment variable in a value, as
@@ -392,9 +425,26 @@ const leftOut = "…"
 
 // dropDefaults replaces a variable at the start of s with its default value,
 // which is then the start of the program or URL. It removes the default value
-// of every other variable, since that can be a credential.
+// of every other variable, since that can be a credential. If it can't tell
+// where a default value ends, nothing of s is left.
 func dropDefaults(s string) string {
+	if unclearDefault.MatchString(s) {
+		return leftOut
+	}
 	return otherDefault.ReplaceAllString(leadingDefault.ReplaceAllString(s, "$1"), "$${$1}")
+}
+
+// mcpName returns the name of a server as it is recorded. A name that is a URL
+// can hold a credential like any other.
+func mcpName(name string) string {
+	switch {
+	case len(name) > maxMCPValueSize:
+		return leftOut
+	case strings.Contains(name, "://"):
+		return mcpAddress(name)
+	default:
+		return name
+	}
 }
 
 // mcpProgram returns the program in a configuration's command, or "" if the

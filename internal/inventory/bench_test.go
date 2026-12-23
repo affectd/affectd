@@ -2,6 +2,8 @@ package inventory
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -142,6 +144,25 @@ func writeMCPConfigs(b *testing.B, dir string) {
 
 // benchProjects is more than most developers have opened in an AI tool.
 const benchProjects = 200
+
+// BenchmarkParseMCPConfig reads a .claude.json of about 1 MB. In
+// BenchmarkInventoryMCP, opening the files takes most of the time.
+func BenchmarkParseMCPConfig(b *testing.B) {
+	dir := b.TempDir()
+	writeMCPConfigs(b, dir)
+	config, err := os.ReadFile(filepath.Join(dir, ".claude.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.SetBytes(int64(len(config)))
+	b.ReportAllocs()
+	for b.Loop() {
+		servers, _, err := parseMCPConfig(config, ".claude.json", maxMCPServers)
+		if err != nil || len(servers) != 2*benchProjects {
+			b.Fatalf("found %d servers, want %d, error %v", len(servers), 2*benchProjects, err)
+		}
+	}
+}
 
 // BenchmarkInventoryMCP scans the configurations of benchProjects projects.
 func BenchmarkInventoryMCP(b *testing.B) {

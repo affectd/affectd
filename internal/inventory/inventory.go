@@ -127,7 +127,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 		return nil, err
 	}
 	servers := mcpServers{}
-	res, err := scan(ctx, root, append(slices.Concat(npm, pypi, extensionExtractors()), mcpExtractor(servers)))
+	res, err := scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors(), mcpExtractors(servers)))
 	if err != nil {
 		return nil, err
 	}
