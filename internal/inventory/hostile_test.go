@@ -43,7 +43,7 @@ func TestInventoryNpmHostile(t *testing.T) {
 	}
 	assertPackages(t, res.Packages, want)
 
-	wantErrs := map[string]error{h.Oversized: safeio.ErrTooLarge}
+	wantErrs := map[string]error{h.Link: ErrLinkNotFollowed, h.Oversized: safeio.ErrTooLarge}
 	if !asRoot {
 		wantErrs[h.Unreadable] = fs.ErrPermission
 	}
@@ -75,7 +75,7 @@ func TestInventoryPyPIHostile(t *testing.T) {
 	res := scanDir(t, dir)
 
 	want := []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}}
-	wantErrs := map[string]error{h.Oversized: safeio.ErrTooLarge, "requirements.txt": ErrIncomplete}
+	wantErrs := map[string]error{h.Link: ErrLinkNotFollowed, h.Oversized: safeio.ErrTooLarge, "requirements.txt": ErrIncomplete}
 	if os.Geteuid() == 0 {
 		// Root reads the unreadable directory anyway.
 		want = append([]Package{{PyPI, "outside-root", "6.6.6", []string{"unreadable/uv.lock"}}}, want...)

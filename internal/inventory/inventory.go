@@ -69,8 +69,8 @@ type Package struct {
 	Locations []string
 }
 
-// FileError is a file the scan couldn't read or parse. The scan carries on
-// without it.
+// FileError is a file the scan couldn't read or parse, or a link it didn't
+// follow. The scan carries on without it.
 type FileError struct {
 	Path string // relative to the scan root, with forward slashes
 	Err  error
@@ -99,6 +99,9 @@ var (
 	// ErrIncomplete means a file was read, but it lists or includes packages
 	// in a way the scan can't follow. Those it could follow are reported.
 	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
+	// ErrLinkNotFollowed means a link has a name that the scan looks for. Its
+	// target is scanned only if the walk finds it under such a name too.
+	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
@@ -136,11 +139,15 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
 		s.trackFolder(path, d)
-		// Symlinks aren't followed: whatever they point to inside the root
-		// is reached by the walk itself. Directories, FIFOs, sockets and
-		// devices hold no packages.
-		if d.Type().IsRegular() {
+		// Links aren't followed: whatever they point to inside the root is
+		// reached by the walk itself, though maybe under a name that no
+		// extractor wants. Directories, FIFOs, sockets and devices hold no
+		// packages.
+		switch {
+		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
+		case isLink(d.Type()):
+			s.skipLink(path, d)
 		}
 		return nil
 	})
@@ -184,6 +191,31 @@ func (s *scanner) trackFolder(path string, d fs.DirEntry) {
 	if d.IsDir() {
 		if _, ok := packageFolder(path); ok {
 			s.folders[path] = false
+		}
+	}
+}
+
+// isLink reports whether a directory entry of this type is a link. Go calls a
+// Windows junction irregular, not a symlink.
+func isLink(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
+}
+
+// skipLink reports the link at path if an extractor wants a file of that name,
+// and the package that the path itself names.
+func (s *scanner) skipLink(path string, d fs.DirEntry) {
+	api := newFileAPI(path, d)
+	reported := false
+	for _, ex := range s.extractors {
+		if wanted, err := fileRequired(ex, api); !wanted && err == nil {
+			continue
+		}
+		if !reported {
+			s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+			reported = true
+		}
+		for _, p := range ex.namedBy(path) {
+			s.add(p, path)
 		}
 	}
 }
