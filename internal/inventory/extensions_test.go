@@ -102,12 +102,19 @@ func TestNamedByFolder(t *testing.T) {
 		{"pub.name-1.2.3-alpine-x64", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-universal", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-web", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-unknown", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-undefined", names{{"pub.name", "1.2.3"}}},
 		// A pre-release tag belongs to the version, a platform doesn't.
 		{"pub.name-1.2.3-next.4", names{{"pub.name", "1.2.3-next.4"}}},
 		{"pub.name-1.2.3-beta-linux-x64", names{{"pub.name", "1.2.3-beta"}}},
+		{"pub.name-1.2.3-linux-evil", names{{"pub.name", "1.2.3-linux-evil"}}},
+		{"pub.name-1.2.3-linux-universal", names{{"pub.name", "1.2.3-linux"}}},
+		{"pub.name-1.2.3-win32-web", names{{"pub.name", "1.2.3-win32"}}},
+		{"pub.name-1.2.3-web-universal", names{{"pub.name", "1.2.3-web"}}},
 		// Either the name or the pre-release tag looks like a version.
 		{"pub.name-1.0.0-2.0.0", names{{"pub.name", "1.0.0-2.0.0"}, {"pub.name-1.0.0", "2.0.0"}}},
 		{"pub.name-v1.2.3", names{{"pub.name", "v1.2.3"}}},
+		{"pub.name-=1.2.3", names{{"pub.name", "=1.2.3"}}},
 		// VS Code renames a folder before it deletes it.
 		{"pub.name-1.2.3.1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-win32-x64.-1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
@@ -194,6 +201,26 @@ func TestInventoryExtensionPlaces(t *testing.T) {
 	res := scanDir(t, dir)
 
 	assertPackages(t, res.Packages, []Package{want})
+	if len(res.Errors) != 0 {
+		t.Errorf("Errors = %v, want none", res.Errors)
+	}
+}
+
+// On Windows and macOS the editor still finds its folders after a change of
+// case, so renaming one mustn't hide what is in it.
+func TestInventoryExtensionFolderCase(t *testing.T) {
+	const (
+		list     = ".VSCode/Extensions/Extensions.JSON"
+		folder   = ".VSCode/Extensions/pub.ext-1.0.0"
+		manifest = folder + "/package.json"
+	)
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		list:     `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
+		manifest: `{"publisher":"pub","name":"ext","version":"1.0.0"}`,
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{{VSCode, "pub.ext", "1.0.0", []string{list, folder, manifest}}})
 	if len(res.Errors) != 0 {
 		t.Errorf("Errors = %v, want none", res.Errors)
 	}

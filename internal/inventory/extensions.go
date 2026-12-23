@@ -65,9 +65,23 @@ func extensionExtractors() []ecosystemExtractor {
 	}
 }
 
+// isEditorFolder reports whether dir is one of editorFolders. Like
+// isExtensionsDir, it ignores case: on Windows and macOS the editor still
+// finds a folder that was renamed to another case.
+func isEditorFolder(dir string) bool {
+	return editorFolders[strings.ToLower(path.Base(dir))]
+}
+
 // isExtensionsDir reports whether an editor installs extensions into dir.
 func isExtensionsDir(dir string) bool {
-	return path.Base(dir) == "extensions" && editorFolders[path.Base(path.Dir(dir))]
+	return strings.EqualFold(path.Base(dir), "extensions") && isEditorFolder(path.Dir(dir))
+}
+
+// linkHidesExtensions reports whether a link at p can lead to extensions that
+// the scan misses. They are recognised by the editor's path to them, and the
+// walk reaches the link's target under another path, if at all.
+func linkHidesExtensions(p string) bool {
+	return isEditorFolder(p) || isExtensionsDir(p) || isExtensionsDir(path.Dir(p))
 }
 
 // extensionList reads extensions.json, an array in which the editor records
@@ -80,7 +94,7 @@ func (extensionList) Name() string { return "affectd/editor-extension-list" }
 // recommends extensions.
 func (extensionList) FileRequired(api filesystem.FileAPI) bool {
 	p := api.Path()
-	return path.Base(p) == "extensions.json" && isExtensionsDir(path.Dir(p))
+	return strings.EqualFold(path.Base(p), "extensions.json") && isExtensionsDir(path.Dir(p))
 }
 
 func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
@@ -175,9 +189,12 @@ var (
 	// the folder. One stays behind if the deletion is interrupted.
 	removedSuffix = regexp.MustCompile(`\.-?[0-9a-f]+\.vsctmp$`)
 	// platformSuffix is the platform that a folder's name ends in if the
-	// extension has a build for each. Any other suffix is a pre-release tag,
-	// which Open VSX allows, and belongs to the version.
-	platformSuffix = regexp.MustCompile(`-(?:(?:win32|linux|alpine|darwin)-\w+|web|universal|unknown|undefined)$`)
+	// extension has a build for each. It lists the ones that VS Code has, or
+	// had, because any other suffix is a pre-release tag, which Open VSX
+	// allows, and belongs to the version. A tag spelled like a platform isn't
+	// lost: Open VSX gives every extension a platform, so the folder of
+	// version 1.2.3-web ends in -web-universal.
+	platformSuffix = regexp.MustCompile(`-(?:(?:win32|linux|alpine|darwin)-(?:x64|arm64|armhf|ia32)|web|universal|unknown|undefined)$`)
 	// versionStart matches where a version can start in a folder's name,
 	// with the prefixes that VS Code's version parser ignores.
 	versionStart = regexp.MustCompile(`-[v=\s]*\d+\.\d+\.\d+`)

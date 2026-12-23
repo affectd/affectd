@@ -74,8 +74,8 @@ type Package struct {
 	Locations []string
 }
 
-// FileError is a file the scan couldn't read or parse. The scan carries on
-// without it.
+// FileError is a file the scan couldn't read or parse, or a link it didn't
+// follow. The scan carries on without it.
 type FileError struct {
 	Path string // relative to the scan root, with forward slashes
 	Err  error
@@ -93,7 +93,8 @@ func (e FileError) Unwrap() error { return e.Err }
 type Result struct {
 	// Packages are sorted by ecosystem, name and version, one per version.
 	Packages []Package
-	// Errors are the files that were skipped, in the order the walk met them.
+	// Errors are the files and links that were skipped, in the order the walk
+	// met them.
 	Errors []FileError
 }
 
@@ -104,6 +105,9 @@ var (
 	// ErrIncomplete means a file was read, but it lists or includes packages
 	// in a way the scan can't follow. Those it could follow are reported.
 	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
+	// ErrLinkNotFollowed means a link stands where an editor keeps its
+	// extensions, so the scan may have missed some.
+	ErrLinkNotFollowed = errors.New("extensions behind this link were not scanned")
 	// ErrExtractorPanic means an extractor crashed on a file. The scan
 	// recovers so that one crafted file can't stop protection.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
@@ -142,8 +146,15 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		// is reached by the walk itself. Directories, FIFOs, sockets and
 		// devices hold no packages, but the name of an extension's folder,
 		// or of a link to one, says what it is.
-		for _, p := range namedByFolder(path) {
+		named := namedByFolder(path)
+		for _, p := range named {
 			s.add(p, path)
+		}
+		// Extensions are the exception to the walk reaching what a link
+		// points to. Go calls a Windows junction irregular, not a symlink.
+		isLink := d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
+		if isLink && len(named) == 0 && linkHidesExtensions(path) {
+			s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
 		}
 		return nil
 	})
