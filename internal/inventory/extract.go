@@ -51,15 +51,25 @@ func (ex ecosystemExtractor) namedBy(path string) []Package {
 	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version}}
 }
 
-// fileAPI describes a walked file to an extractor's FileRequired.
+// fileAPI describes a walked file to an extractor's FileRequired. All the
+// extractors share one, so that the lower-case path is made once for each file.
 type fileAPI struct {
-	path string
-	d    fs.DirEntry
+	path, lowerPath string
+	d               fs.DirEntry
 }
 
-func (a fileAPI) Path() string { return a.path }
+func newFileAPI(path string, d fs.DirEntry) *fileAPI {
+	return &fileAPI{path: path, lowerPath: strings.ToLower(path), d: d}
+}
 
-func (a fileAPI) Stat() (fs.FileInfo, error) { return a.d.Info() }
+func (a *fileAPI) Path() string { return a.path }
+
+func (a *fileAPI) Stat() (fs.FileInfo, error) { return a.d.Info() }
+
+// lowerCaseFile is a file under the lower-case form of its path.
+type lowerCaseFile struct{ *fileAPI }
+
+func (f lowerCaseFile) Path() string { return f.lowerPath }
 
 // fileRequired asks ex whether it wants the file, turning a panic into
 // ErrExtractorPanic.

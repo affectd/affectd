@@ -23,7 +23,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/google/osv-scalibr/extractor/filesystem"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
 
 	"github.com/affectd/affectd/internal/safeio"
@@ -191,8 +190,7 @@ func (s *scanner) trackFolder(path string, d fs.DirEntry) {
 
 // scanFile runs every extractor that wants the file at path.
 func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
-	// An interface already, so that each extractor's call doesn't allocate one.
-	var api filesystem.FileAPI = fileAPI{path: path, d: d}
+	api := newFileAPI(path, d)
 	for _, ex := range s.extractors {
 		wanted, err := fileRequired(ex, api)
 		if err != nil {
