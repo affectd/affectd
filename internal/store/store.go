@@ -9,8 +9,15 @@
 // Every string it holds is attacker-written, as are those that inventory
 // returns. They come back byte for byte, including invalid UTF-8 and NUL, so
 // strip control and invisible characters before display. The database file
-// itself isn't trusted either: a damaged or altered one gives an error, and no
-// error from SQLite is passed on, because its message can quote the file.
+// itself isn't trusted either: Open refuses one that is damaged or has another
+// schema, and no error from SQLite is passed on, because its message can quote
+// the file.
+//
+// Three things it can't tell. A program that runs as the user can change or
+// delete rows, which looks like any other write. Damage to the write-ahead log
+// looks like the end of the log, so the last writes can be lost without an
+// error. And an empty store may mean that nothing was scanned yet, not that
+// nothing is installed.
 package store
 
 import (
@@ -18,6 +25,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"modernc.org/sqlite"
@@ -30,8 +39,10 @@ var (
 	// ErrSchema means the database was written by another version of affectd,
 	// usually a newer one, or by another program. It is left as it was.
 	ErrSchema = errors.New("the database is from another version of affectd")
-	// ErrCorrupt means the database is damaged or was altered. To replace it,
-	// delete its files and scan again.
+	// ErrCorrupt means the database is damaged, or its tables aren't the
+	// store's. To replace it, delete its files and scan again, but only while
+	// no other process has it open: that one would go on with the deleted
+	// files, or take the new ones for damaged.
 	ErrCorrupt = errors.New("the database is damaged")
 )
 
@@ -39,21 +50,20 @@ var (
 // schema, and say what happens to a database that has the old one.
 const schemaVersion = 1
 
-// schema is for a new database. Rows are read back in the order of their id,
-// which is the order they were given in. STRICT makes SQLite keep each value's
-// type, so a version such as 1.10 stays text.
-const schema = `
-CREATE TABLE package (
+// schema is everything that a database holds, as SQLite keeps it. Rows are read
+// back in the order of their id, which is the order they were given in. STRICT
+// makes SQLite keep each value's type, so a version such as 1.10 stays text.
+//
+// A package's locations are one value, with locationSeparator between them. A
+// row for each makes reading and writing about twice as slow, and nothing looks
+// a package up by its location.
+const schema = `CREATE TABLE package (
 	id        INTEGER PRIMARY KEY,
 	ecosystem TEXT NOT NULL,
 	name      TEXT NOT NULL,
-	version   TEXT NOT NULL
+	version   TEXT NOT NULL,
+	locations TEXT NOT NULL
 ) STRICT;
-CREATE TABLE location (
-	package INTEGER NOT NULL, -- package.id
-	path    TEXT NOT NULL,
-	PRIMARY KEY (package, path)
-) STRICT, WITHOUT ROWID;
 CREATE TABLE mcp_server (
 	id      INTEGER PRIMARY KEY,
 	name    TEXT NOT NULL,
@@ -73,8 +83,11 @@ CREATE TABLE finding (
 	sources_disagree INTEGER NOT NULL,
 	withdrawn        INTEGER NOT NULL
 ) STRICT;
-PRAGMA user_version = 1;
 `
+
+// locationSeparator can't be part of a location, because no system allows it in
+// a file's path.
+const locationSeparator = "\x00"
 
 // Kind is what a report says about a package.
 type Kind string
@@ -123,7 +136,8 @@ type Store struct {
 //
 // Open takes away other users' access to dir and to the database's files. On
 // Windows, where files have no mode, they inherit the access list of the
-// folder that dir is in, so dir must be in the user's profile.
+// folder that dir is in, so dir must be in the user's profile. Access that
+// macOS grants through such a list, which is rare, isn't taken away either.
 //
 // It returns an error that wraps [ErrSchema] or [ErrCorrupt] if it can't use
 // the database that is there.
@@ -172,17 +186,42 @@ func (s *Store) prepare(ctx context.Context) error {
 	default:
 		return fmt.Errorf("store: %w: its schema is version %d, not %d", ErrSchema, version, schemaVersion)
 	}
+	if err := s.check(ctx); err != nil {
+		return dbError(ctx, "check", err)
+	}
 	if err := s.enableWAL(ctx); err != nil {
 		return dbError(ctx, "open", err)
 	}
-	// Without this, SQLite can read past some kinds of damage, and a package
-	// that is silently missing would never be matched.
+	return nil
+}
+
+// check returns an error if the file's structure is damaged or the schema isn't
+// exactly the store's. Either could hide a package or a finding without one.
+func (s *Store) check(ctx context.Context) error {
+	// A trigger could delete rows as they are written, and a view in place of
+	// a table could return anything, or never end.
+	var got strings.Builder
+	err := readRows(ctx, s.db, "SELECT sql FROM sqlite_schema ORDER BY rowid", func(rows *sql.Rows) error {
+		var statement string
+		if err := rows.Scan(&statement); err != nil {
+			return err
+		}
+		got.WriteString(statement + ";\n")
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if got.String() != schema {
+		return ErrCorrupt
+	}
+	// SQLite can read past some kinds of damage, and leave rows out.
 	var result string
 	if err := s.db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
-		return dbError(ctx, "check", err)
+		return err
 	}
 	if result != "ok" {
-		return fmt.Errorf("store: check: %w", ErrCorrupt)
+		return ErrCorrupt
 	}
 	return nil
 }
@@ -191,19 +230,19 @@ func (s *Store) prepare(ctx context.Context) error {
 // writer don't wait for each other. The database keeps it, so this changes
 // something only the first time.
 func (s *Store) enableWAL(ctx context.Context) error {
-	const pause = 10 * time.Millisecond
-	for waited := time.Duration(0); ; waited += pause {
+	start := time.Now()
+	for {
 		_, err := s.db.ExecContext(ctx, "PRAGMA journal_mode = WAL")
-		// Unlike for any other lock, SQLite doesn't wait here for another
-		// process that is opening the new database too.
+		// Unlike for any other lock, SQLite doesn't always wait here for
+		// another process that is opening the new database too.
 		var sqliteErr *sqlite.Error
-		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY || waited >= busyTimeout {
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY || time.Since(start) >= busyTimeout {
 			return err
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pause):
+		case <-time.After(10 * time.Millisecond):
 		}
 	}
 }
@@ -221,7 +260,7 @@ func createSchema(ctx context.Context, tx *sql.Tx) error {
 	if version != 0 || tables != 0 {
 		return ErrSchema
 	}
-	_, err = tx.ExecContext(ctx, schema)
+	_, err = tx.ExecContext(ctx, schema+"PRAGMA user_version = "+strconv.Itoa(schemaVersion))
 	return err
 }
 
@@ -239,15 +278,25 @@ func userVersion(ctx context.Context, q querier) (int, error) {
 
 // ReplaceInventory stores the result of a scan in place of the one before.
 // Findings stay as they are until [Store.UpdateFindings], which should follow.
+//
+// The last call wins, so of two scans that overlap, the one that ends last is
+// kept even if it started first. Each package needs at least one location, as
+// every package from a scan has.
 func (s *Store) ReplaceInventory(ctx context.Context, packages []inventory.Package, servers []inventory.MCPServer) error {
 	return s.write(ctx, "replace the inventory", func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM package; DELETE FROM location; DELETE FROM mcp_server"); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM package; DELETE FROM mcp_server"); err != nil {
 			return err
 		}
-		if err := insertPackages(ctx, tx, packages); err != nil {
+		insert, err := tx.PrepareContext(ctx, "INSERT INTO package (ecosystem, name, version, locations) VALUES (?, ?, ?, ?)")
+		if err != nil {
 			return err
 		}
-		insert, err := tx.PrepareContext(ctx, "INSERT INTO mcp_server (name, command, url, source, project) VALUES (?, ?, ?, ?, ?)")
+		for _, p := range packages {
+			if _, err := insert.ExecContext(ctx, string(p.Ecosystem), p.Name, p.Version, strings.Join(p.Locations, locationSeparator)); err != nil {
+				return err
+			}
+		}
+		insert, err = tx.PrepareContext(ctx, "INSERT INTO mcp_server (name, command, url, source, project) VALUES (?, ?, ?, ?, ?)")
 		if err != nil {
 			return err
 		}
@@ -260,30 +309,8 @@ func (s *Store) ReplaceInventory(ctx context.Context, packages []inventory.Packa
 	})
 }
 
-func insertPackages(ctx context.Context, tx *sql.Tx, packages []inventory.Package) error {
-	insertPackage, err := tx.PrepareContext(ctx, "INSERT INTO package (id, ecosystem, name, version) VALUES (?, ?, ?, ?)")
-	if err != nil {
-		return err
-	}
-	insertLocation, err := tx.PrepareContext(ctx, "INSERT INTO location (package, path) VALUES (?, ?)")
-	if err != nil {
-		return err
-	}
-	for id, p := range packages {
-		if _, err := insertPackage.ExecContext(ctx, id, string(p.Ecosystem), p.Name, p.Version); err != nil {
-			return err
-		}
-		for _, path := range p.Locations {
-			if _, err := insertLocation.ExecContext(ctx, id, path); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 // Packages returns the packages of the last scan, in the order they were
-// stored, each with its locations sorted.
+// stored.
 func (s *Store) Packages(ctx context.Context) ([]inventory.Package, error) {
 	packages, err := readPackages(ctx, s.db)
 	if err != nil {
@@ -293,27 +320,15 @@ func (s *Store) Packages(ctx context.Context) ([]inventory.Package, error) {
 }
 
 func readPackages(ctx context.Context, q querier) ([]inventory.Package, error) {
-	// A LEFT JOIN, so that a package without a location isn't lost.
-	const query = `SELECT p.id, p.ecosystem, p.name, p.version, l.path
-		FROM package p LEFT JOIN location l ON l.package = p.id
-		ORDER BY p.id, l.path`
 	var packages []inventory.Package
-	var last int64
-	err := readRows(ctx, q, query, func(rows *sql.Rows) error {
-		var id int64
+	err := readRows(ctx, q, "SELECT ecosystem, name, version, locations FROM package ORDER BY id", func(rows *sql.Rows) error {
 		var p inventory.Package
-		var path sql.NullString
-		if err := rows.Scan(&id, (*string)(&p.Ecosystem), &p.Name, &p.Version, &path); err != nil {
+		var locations string
+		if err := rows.Scan(&p.Ecosystem, &p.Name, &p.Version, &locations); err != nil {
 			return err
 		}
-		if len(packages) == 0 || id != last {
-			packages = append(packages, p)
-			last = id
-		}
-		if path.Valid {
-			current := &packages[len(packages)-1]
-			current.Locations = append(current.Locations, path.String)
-		}
+		p.Locations = strings.Split(locations, locationSeparator)
+		packages = append(packages, p)
 		return nil
 	})
 	return packages, err
@@ -364,15 +379,15 @@ func readFindings(ctx context.Context, q querier) ([]Finding, error) {
 
 // UpdateFindings replaces the findings with those that match returns for the
 // stored inventory. match also gets the findings so far, to tell which are new
-// and which were withdrawn. If it returns an error, UpdateFindings returns that
-// error and the findings stay as they are.
+// and which were withdrawn. If it returns an error, the findings stay as they
+// are, and UpdateFindings returns an error that wraps it, or ctx's if that is
+// done.
 //
 // All of it is one write, so that a match of an older inventory can never
 // replace the findings of a newer one. Other writers wait for match, so it
 // should be quick, and it must not write to the store itself.
 func (s *Store) UpdateFindings(ctx context.Context, match func(installed []inventory.Package, previous []Finding) ([]Finding, error)) error {
-	var matchErr error
-	err := s.write(ctx, "update findings", func(ctx context.Context, tx *sql.Tx) error {
+	return s.write(ctx, "update findings", func(ctx context.Context, tx *sql.Tx) error {
 		installed, err := readPackages(ctx, tx)
 		if err != nil {
 			return err
@@ -383,15 +398,10 @@ func (s *Store) UpdateFindings(ctx context.Context, match func(installed []inven
 		}
 		findings, err := match(installed, previous)
 		if err != nil {
-			matchErr = err
 			return err
 		}
 		return replaceFindings(ctx, tx, findings)
 	})
-	if matchErr != nil {
-		return matchErr
-	}
-	return err
 }
 
 func replaceFindings(ctx context.Context, tx *sql.Tx, findings []Finding) error {
@@ -457,7 +467,9 @@ func dbError(ctx context.Context, op string, err error) error {
 		return fmt.Errorf("store: %s: %w", op, err)
 	}
 	switch code := sqliteErr.Code() & 0xff; code { // the low byte is the kind, the rest the detail
-	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
+	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB,
+		// The statements are constant, so the tables aren't the store's.
+		sqlite3.SQLITE_ERROR:
 		return fmt.Errorf("store: %s: %w", op, ErrCorrupt)
 	default:
 		return fmt.Errorf("store: %s: %s, code %d", op, sqlite.ErrorCodeString[code], sqliteErr.Code())

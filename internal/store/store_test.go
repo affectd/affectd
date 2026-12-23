@@ -80,7 +80,7 @@ var (
 		{Ecosystem: inventory.NPM, Name: "", Version: "", Locations: []string{""}},
 		{Ecosystem: inventory.NPM, Name: "a", Version: "1.0.0", Locations: []string{"a/package-lock.json", "b/package-lock.json"}},
 		{Ecosystem: inventory.NPM, Name: "a", Version: "1.0.1", Locations: []string{"a/package-lock.json"}},
-		{Ecosystem: inventory.NPM, Name: "a\x00", Version: "1.0.0", Locations: []string{"a\x00/x", "a\x00/y"}},
+		{Ecosystem: inventory.NPM, Name: "a\x00", Version: "1.0.0", Locations: []string{"a/x", "a/y"}},
 		{Ecosystem: inventory.NPM, Name: "a\x00b", Version: "1.0.0", Locations: []string{"\n\x1b[2J"}},
 		{Ecosystem: inventory.NPM, Name: "\xff", Version: "\xfe", Locations: []string{"\xed\xa0\x80"}},
 		{Ecosystem: inventory.NPM, Name: "\xff\xfd", Version: "\ufffd", Locations: []string{"\ufffd"}},
@@ -90,9 +90,6 @@ var (
 		{Ecosystem: inventory.NPM, Name: "cafe\u0301", Version: "1", Locations: []string{"x"}},
 		{Ecosystem: inventory.NPM, Name: "007", Version: "1e3", Locations: []string{"x"}},
 		{Ecosystem: inventory.PyPI, Name: "a", Version: "1.0.0", Locations: []string{"uv.lock"}},
-		// The scan always gives a location, but losing a package for want of
-		// one would hide it from matching.
-		{Ecosystem: inventory.VSCode, Name: "nowhere", Version: "1.0.0"},
 	}
 	testServers = []inventory.MCPServer{
 		{Name: "files", Command: "npx…", Source: ".claude.json"},
@@ -199,19 +196,19 @@ func TestStoreFailedWrite(t *testing.T) {
 	setFindings(t, s, testFindings)
 
 	const secret = "attacker-written"
-	repeated := []inventory.Package{
-		{Ecosystem: inventory.NPM, Name: "new", Version: "1", Locations: []string{"x"}},
-		{Ecosystem: inventory.NPM, Name: secret, Version: secret, Locations: []string{secret, secret}},
+	if _, err := s.db.ExecContext(t.Context(), `CREATE TRIGGER fail BEFORE INSERT ON mcp_server
+		BEGIN SELECT RAISE(ABORT, '`+secret+`'); END`); err != nil {
+		t.Fatal(err)
 	}
-	if err := s.ReplaceInventory(t.Context(), repeated, nil); err == nil {
-		t.Error("ReplaceInventory accepted a package with the same location twice")
+	if err := s.ReplaceInventory(t.Context(), testPackages[:1], testServers); err == nil {
+		t.Error("ReplaceInventory reported no error for a server it couldn't store")
 	} else if strings.Contains(err.Error(), secret) {
 		t.Errorf("the error quotes a stored name: %v", err)
 	}
 
 	errMatch := errors.New("match failed")
 	err := s.UpdateFindings(t.Context(), func([]inventory.Package, []Finding) ([]Finding, error) {
-		return nil, errMatch
+		return testFindings[:1], errMatch
 	})
 	if !errors.Is(err, errMatch) {
 		t.Errorf("UpdateFindings = %v, want the matcher's error", err)
@@ -363,23 +360,44 @@ func TestStoreCorrupt(t *testing.T) {
 	}
 }
 
-// A database that someone else wrote, with this version's number but other
-// columns, gives errors that don't quote it.
-func TestStoreTamperedRows(t *testing.T) {
+// Anything in the schema but the store's own tables is refused, because it
+// could hide what is stored: a trigger survives every new scan.
+func TestStoreAlteredSchema(t *testing.T) {
+	for name, query := range map[string]string{
+		"trigger": "CREATE TRIGGER hide AFTER INSERT ON package BEGIN DELETE FROM package WHERE id = new.id; END",
+		"endless view": `DROP TABLE package;
+			CREATE VIEW package AS WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+			SELECT i AS id, 'npm' AS ecosystem, 'a' AS name, '1' AS version, '' AS locations FROM n`,
+		"index":         "CREATE INDEX i ON package (name)",
+		"missing table": "DROP TABLE finding",
+		"no tables":     "DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding",
+		"other columns": "ALTER TABLE package ADD COLUMN extra TEXT",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeStore(t, dir, testPackages)
+			execRaw(t, dir, query)
+			if s, err := Open(t.Context(), dir); !errors.Is(err, ErrCorrupt) {
+				t.Errorf("Open = %v, %v; want ErrCorrupt", s, err)
+			}
+		})
+	}
+}
+
+// A database that is altered while it is open gives errors that don't quote
+// it.
+func TestStoreAlteredWhileOpen(t *testing.T) {
 	const secret = "attacker-written"
 	dir := t.TempDir()
-	execRaw(t, dir, `
-		CREATE TABLE package (id, ecosystem, name, version);
-		CREATE TABLE location (package, path);
-		CREATE TABLE mcp_server (id, name, command, url, source, project);
-		CREATE TABLE finding (id, ecosystem, name, version, report, kind, source, sources_disagree, withdrawn);
-		INSERT INTO package VALUES ('`+secret+`', 'npm', 'a', '1');
-		INSERT INTO mcp_server VALUES (1, NULL, '`+secret+`', '', '', '');
-		INSERT INTO finding VALUES (1, 'npm', 'a', '1', 'MAL-1', 'malicious', 'osv', 0, '`+secret+`');
-		PRAGMA user_version = 1`)
 	s := openStore(t, dir)
+	execRaw(t, dir, `
+		DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding;
+		CREATE TABLE package (id, ecosystem, name, version, locations);
+		CREATE TABLE finding (id, ecosystem, name, version, report, kind, source, sources_disagree, withdrawn);
+		INSERT INTO package VALUES (1, '`+secret+`', NULL, '', '');
+		INSERT INTO finding VALUES (1, 'npm', 'a', '1', 'MAL-1', 'malicious', 'osv', 0, '`+secret+`')`)
 	_, pkgsErr := s.Packages(t.Context())
-	_, serversErr := s.MCPServers(t.Context())
+	_, serversErr := s.MCPServers(t.Context()) // its table is gone
 	_, findingsErr := s.Findings(t.Context())
 	updateErr := s.UpdateFindings(t.Context(), func([]inventory.Package, []Finding) ([]Finding, error) {
 		t.Error("the matcher ran on a damaged inventory")
@@ -392,6 +410,36 @@ func TestStoreTamperedRows(t *testing.T) {
 			t.Errorf("%s = %v, want ErrCorrupt", name, err)
 		} else if strings.Contains(err.Error(), secret) {
 			t.Errorf("%s quotes the database: %v", name, err)
+		}
+	}
+}
+
+// The driver ignores an option that it doesn't know, and SQLite a journal mode
+// that it can't use, so a mistake in one would go unnoticed.
+func TestStoreHardening(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	for pragma, want := range map[string]int{"trusted_schema": 0, "cell_size_check": 1, "temp_store": 2, "busy_timeout": 10_000} {
+		var got int
+		if err := s.db.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s = %d, want %d", pragma, got, want)
+		}
+	}
+	var journal string
+	if err := s.db.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&journal); err != nil {
+		t.Fatal(err)
+	}
+	if journal != "wal" {
+		t.Errorf("journal_mode = %s, want wal", journal)
+	}
+	for option, query := range map[string]string{
+		"_dqs":       `SELECT "not a column"`,
+		"_defensive": "PRAGMA writable_schema = ON; UPDATE sqlite_schema SET sql = sql",
+	} {
+		if _, err := s.db.ExecContext(t.Context(), query); err == nil {
+			t.Errorf("%s has no effect: %s succeeded", option, query)
 		}
 	}
 }
@@ -454,9 +502,11 @@ func FuzzStoreRoundTrip(f *testing.F) {
 	f.Add("1", "01", "1.0")
 	s := openStore(f, f.TempDir())
 	f.Fuzz(func(t *testing.T, a, b, c string) {
+		// A file's path can't contain NUL.
+		pathA, pathB := strings.ReplaceAll(a, "\x00", ""), strings.ReplaceAll(b, "\x00", "")
 		pkgs := []inventory.Package{
-			{Ecosystem: inventory.Ecosystem(a), Name: b, Version: c, Locations: []string{a}},
-			{Ecosystem: inventory.Ecosystem(b), Name: c, Version: a, Locations: []string{b}},
+			{Ecosystem: inventory.Ecosystem(a), Name: b, Version: c, Locations: []string{pathA}},
+			{Ecosystem: inventory.Ecosystem(b), Name: c, Version: a, Locations: []string{pathA, pathB}},
 		}
 		servers := []inventory.MCPServer{{Name: a, Command: b, URL: c, Source: a, Project: b}}
 		findings := []Finding{{

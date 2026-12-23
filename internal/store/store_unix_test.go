@@ -128,7 +128,7 @@ func TestStoreFolderLink(t *testing.T) {
 	if err := os.Symlink(folder, link); err != nil {
 		t.Fatal(err)
 	}
-	openStore(t, link)
+	replaceInventory(t, openStore(t, link), testPackages, testServers)
 	assertPrivate(t, folder, inUse...)
 }
 

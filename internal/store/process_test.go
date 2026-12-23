@@ -3,6 +3,7 @@ package store
 import (
 	"bufio"
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -13,20 +14,34 @@ import (
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+
 	"github.com/affectd/affectd/internal/inventory"
 )
 
-// writerEnv, when set, makes the test binary run as a second process that
-// keeps writing to the store in its working directory until it is killed.
+// writerEnv makes the test binary run as a second process, which writes to the
+// store in its working directory in the way that the value names, until it is
+// killed.
 const writerEnv = "AFFECTD_TEST_STORE_WRITER"
+
+var writers = map[string]func(dir string) error{
+	"forever": writeForever,
+	"halfway": writeHalfway,
+}
 
 // writerFailed is that process's exit code if it stops by itself. Windows
 // gives a killed process code 1.
 const writerFailed = 3
 
 func TestMain(m *testing.M) {
-	if os.Getenv(writerEnv) != "" {
-		fmt.Fprintln(os.Stderr, writeForever("."))
+	if write, ok := writers[os.Getenv(writerEnv)]; ok {
+		// Standard input ends when the test process does, even if that was
+		// killed and couldn't stop this one.
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			os.Exit(writerFailed)
+		}()
+		fmt.Fprintln(os.Stderr, write("."))
 		os.Exit(writerFailed)
 	}
 	os.Exit(m.Run())
@@ -57,6 +72,37 @@ func writeForever(dir string) error {
 		// keeps the others out.
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// writeHalfway stores one inventory and its findings, and then stops for good
+// in the middle of storing another. It prints a line when it gets there.
+func writeHalfway(dir string) error {
+	err := sqlite.RegisterScalarFunction("stop_here", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+		fmt.Println("ready")
+		select {}
+	})
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if err := s.ReplaceInventory(ctx, manyPackages(writtenPackages, "whole"), nil); err != nil {
+		return err
+	}
+	if err := s.UpdateFindings(ctx, matchAll); err != nil {
+		return err
+	}
+	s.db.SetMaxOpenConns(1) // both of these are for one connection
+	// With a cache of one page, SQLite writes to the disk before the commit.
+	_, err = s.db.ExecContext(ctx, `PRAGMA cache_size = 1; CREATE TEMP TRIGGER stop AFTER INSERT ON main.package
+		WHEN new.name = 'pkg-00025' BEGIN SELECT stop_here(); END`)
+	if err != nil {
+		return err
+	}
+	return s.ReplaceInventory(ctx, manyPackages(writtenPackages, "half"), nil)
 }
 
 // matchAll reports every package, after checking that it was given one
@@ -111,15 +157,17 @@ func readWhole(ctx context.Context, s *Store) error {
 	return nil
 }
 
-// startWriter runs writeForever on dir in another process and returns once
-// its first inventory is stored. stop kills it in the middle of whatever it
-// is doing.
-func startWriter(t *testing.T, dir string) (stop func()) {
+// startWriter runs one of the writers on dir in another process and returns
+// once that says it is ready. stop kills it.
+func startWriter(t *testing.T, writer, dir string) (stop func()) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0])
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), writerEnv+"=1")
+	cmd.Env = append(os.Environ(), writerEnv+"="+writer)
 	cmd.Stderr = os.Stderr
+	if _, err := cmd.StdinPipe(); err != nil { // open until this process ends
+		t.Fatal(err)
+	}
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -146,7 +194,7 @@ func startWriter(t *testing.T, dir string) (stop func()) {
 // fails because the other is busy.
 func TestStoreConcurrentAccess(t *testing.T) {
 	dir := t.TempDir()
-	stop := startWriter(t, dir)
+	stop := startWriter(t, "forever", dir)
 	s := openStore(t, dir)
 	const rounds = 10
 	var wg sync.WaitGroup
@@ -176,22 +224,22 @@ func TestStoreConcurrentAccess(t *testing.T) {
 	stop()
 }
 
-// A process that is killed while it writes leaves one whole inventory.
+// A process that is killed in the middle of a write leaves the inventory that
+// was there before.
 func TestStoreKilledWriter(t *testing.T) {
 	dir := t.TempDir()
-	for range 3 {
-		startWriter(t, dir)()
-		s, err := Open(t.Context(), dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := readWhole(t.Context(), s); err != nil {
-			t.Error(err)
-		}
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
+	startWriter(t, "halfway", dir)()
+	s := openStore(t, dir)
+	assertStored(t, s, manyPackages(writtenPackages, "whole"), nil, wholeFindings(t))
+}
+
+func wholeFindings(t *testing.T) []Finding {
+	t.Helper()
+	findings, err := matchAll(manyPackages(writtenPackages, "whole"), nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	return findings
 }
 
 // Whoever comes first creates the tables, and the others wait for it.
