@@ -41,23 +41,21 @@ func scanDir(t testing.TB, dir string) *Result {
 var npmProject = []Package{
 	{NPM, "@fakescope/pnpm-only", "1.0.0", []string{"pnpm-app/pnpm-lock.yaml"}},
 	{NPM, "@fakescope/util", "2.1.0", []string{"node_modules/@fakescope/util/package.json", "package-lock.json"}},
-	// A "Version" key, which npm ignores, must not hide the real version.
+	// npm ignores a "Version" key, so the version is the one in "version".
 	{NPM, "cased-version", "6.6.6", []string{"node_modules/cased-version/package.json"}},
 	{NPM, "chalk", "4.1.2", []string{"node_modules/@fakescope/util/node_modules/chalk/package.json", "package-lock.json"}},
 	{NPM, "chalk", "5.3.0", []string{"node_modules/chalk/package.json", "package-lock.json"}},
 	// Installed in a directory whose manifest claims another name: reported
 	// under both, because the directory is the name npm resolved.
 	{NPM, "claims-other-name", "6.6.6", []string{"node_modules/claims-other-name/package.json"}},
-	// Manifests with fields that make SCALIBR's own package.json extractor
-	// skip them without an error.
+	// Manifests with fields that editor extensions and Unity packages have.
 	{NPM, "contributes-field", "2.0.0", []string{"node_modules/contributes-field/package.json"}},
 	{NPM, "debug", "4.3.4", []string{"yarn-app/yarn.lock"}},
 	{NPM, "harmless-name", "6.6.6", []string{"node_modules/claims-other-name/package.json"}},
 	{NPM, "is-number", "7.0.0", []string{"pnpm-app/pnpm-lock.yaml"}},
 	{NPM, "is-odd", "3.0.1", []string{"node_modules/is-odd/package.json"}},
 	{NPM, "left-pad", "1.3.0", []string{"node_modules/left-pad/package.json", "package-lock.json"}},
-	// The workspace package: SCALIBR marks it the same way as a dependency
-	// installed from a tarball path, so both are kept.
+	// The workspace package. Local packages are kept.
 	{NPM, "local-lib", "0.1.0", []string{"package-lock.json"}},
 	{NPM, "ms", "2.1.3", []string{"yarn-app/yarn.lock"}},
 	{NPM, "nameless", "0.0.1", []string{"node_modules/nameless/package.json"}},
@@ -105,8 +103,7 @@ func equalPackage(a, b Package) bool {
 		slices.Equal(a.Locations, b.Locations)
 }
 
-// Each lockfile is read up to its format's limit and no further, so a crafted
-// one can't cost more than the limit allows.
+// Each lockfile is read up to its format's limit, and one over it is reported.
 func TestInventoryNpmLockfileLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name, content string
@@ -178,9 +175,11 @@ func TestInstalledName(t *testing.T) {
 }
 
 // An installed manifest is read for its name and version alone, so neither an
-// unexpected field nor a malformed one can hide the package. One npm can't
-// have installed, without a version, is reported.
+// unexpected field nor a malformed one can hide the package. npm installs a
+// package whatever its manifest holds, so one that gives no version is reported
+// under its folder's name, with the version unknown.
 func TestInventoryInstalledManifest(t *testing.T) {
+	unknown := []Package{{NPM, "pkg", "", []string{"node_modules/pkg/package.json"}}}
 	tests := []struct {
 		name     string
 		manifest string
@@ -199,13 +198,13 @@ func TestInventoryInstalledManifest(t *testing.T) {
 			[]Package{{NPM, "pkg", "6.6.6", []string{"node_modules/pkg/package.json"}}}, nil},
 		{"other-case name", `{"name":"pkg","NAME":"other","version":"6.6.6"}`,
 			[]Package{{NPM, "pkg", "6.6.6", []string{"node_modules/pkg/package.json"}}}, nil},
-		{"only other-case version", `{"name":"pkg","Version":"1.0.0"}`, nil, ErrUnparsable},
-		{"no version", `{"name":"pkg"}`, nil, ErrUnparsable},
-		{"empty version", `{"name":"pkg","version":""}`, nil, ErrUnparsable},
-		{"version not a string", `{"name":"pkg","version":1}`, nil, ErrUnparsable},
-		{"not an object", `["pkg","1.0.0"]`, nil, ErrUnparsable},
-		{"trailing data", `{"name":"pkg","version":"1.0.0"} {}`, nil, ErrUnparsable},
-		{"too large", `{"version":"1.0.0","pad":"` + strings.Repeat("x", maxManifestSize) + `"}`, nil, safeio.ErrTooLarge},
+		{"only other-case version", `{"name":"pkg","Version":"1.0.0"}`, unknown, ErrUnparsable},
+		{"no version", `{"name":"pkg"}`, unknown, ErrUnparsable},
+		{"empty version", `{"name":"pkg","version":""}`, unknown, ErrUnparsable},
+		{"version not a string", `{"name":"pkg","version":1}`, unknown, ErrUnparsable},
+		{"not an object", `["pkg","1.0.0"]`, unknown, ErrUnparsable},
+		{"trailing data", `{"name":"pkg","version":"1.0.0"} {}`, unknown, ErrUnparsable},
+		{"too large", `{"version":"1.0.0","pad":"` + strings.Repeat("x", maxManifestSize) + `"}`, unknown, safeio.ErrTooLarge},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

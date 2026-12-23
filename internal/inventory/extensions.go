@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/osv-scalibr/extractor"
@@ -116,9 +117,11 @@ func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (sc
 		if err := dec.Decode(&entry); err != nil {
 			return inv, err
 		}
-		if p := listedExtension(entry); p != nil {
+		p := listedExtension(entry)
+		if p != nil {
 			inv.Packages = append(inv.Packages, p)
-		} else {
+		}
+		if p == nil || p.Version == "" {
 			incomplete = ErrIncomplete
 		}
 	}
@@ -134,17 +137,18 @@ func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (sc
 var errNotList = errors.New("extensions.json is not one array")
 
 // listedExtension returns the extension in one entry of extensions.json, or
-// nil if the entry doesn't name one.
+// nil if the entry doesn't name one. Its version is empty if the entry doesn't
+// give it.
 func listedExtension(entry json.RawMessage) *extractor.Package {
 	var fields, identifier map[string]json.RawMessage
 	if json.Unmarshal(entry, &fields) != nil || json.Unmarshal(fields["identifier"], &identifier) != nil {
 		return nil
 	}
-	id, version := stringField(identifier, "id"), stringField(fields, "version")
-	if id == "" || version == "" {
+	id := stringField(identifier, "id")
+	if id == "" {
 		return nil
 	}
-	return &extractor.Package{Name: id, Version: version}
+	return &extractor.Package{Name: id, Version: stringField(fields, "version")}
 }
 
 // extensionManifest reads the package.json of an extension's folder.
@@ -161,7 +165,8 @@ func (extensionManifest) FileRequired(api filesystem.FileAPI) bool {
 }
 
 // Extract reports the extension under the ID and version that the editor goes
-// by when it runs it.
+// by when it runs it. If the manifest gives no version, it reports the ID
+// without one, unless the folder's name already says which version it is.
 func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	b, err := io.ReadAll(input.Reader)
 	if err != nil {
@@ -172,17 +177,25 @@ func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 		return scalibrinv.Inventory{}, err
 	}
 	name, version := stringField(fields, "name"), stringField(fields, "version")
-	if name == "" || version == "" {
-		return scalibrinv.Inventory{}, errNoIdentity
+	if name == "" {
+		return scalibrinv.Inventory{}, errNoName
 	}
 	publisher := stringField(fields, "publisher")
 	if publisher == "" {
 		publisher = "undefined_publisher" // as VS Code does
 	}
-	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: publisher + "." + name, Version: version}}}, nil
+	id := publisher + "." + name
+	if version == "" {
+		err = errNoVersion
+		inFolder := func(p Package) bool { return p.Name == VSCode.normalize(id) }
+		if slices.ContainsFunc(namedByFolder(path.Dir(input.Path)), inFolder) {
+			return scalibrinv.Inventory{}, err
+		}
+	}
+	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: id, Version: version}}}, err
 }
 
-var errNoIdentity = errors.New("package.json has no name or no version")
+var errNoName = errors.New("package.json has no name")
 
 var (
 	// removedSuffix is what VS Code adds to a folder's name before it deletes
