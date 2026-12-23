@@ -58,7 +58,7 @@
       "depends_on": [
         "F02-safeio"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F07-store",
