@@ -27,6 +27,7 @@ var fileSuffixes = []string{"", "-journal", "-wal", "-shm"}
 
 var (
 	errNotRegular = errors.New("not a regular file")
+	errOtherNames = errors.New("the file is also linked somewhere else")
 	errNotPrivate = errors.New("other users' access can't be taken away")
 )
 
@@ -53,6 +54,11 @@ func makePrivate(dir string) error {
 		}
 		if !info.Mode().IsRegular() {
 			return &fs.PathError{Op: "open", Path: path, Err: errNotRegular}
+		}
+		// Someone who could write to the folder may have linked another of
+		// the user's files here, which SQLite would overwrite.
+		if hasOtherNames(info) {
+			return &fs.PathError{Op: "open", Path: path, Err: errOtherNames}
 		}
 		// Another process that closes the database deletes some of them.
 		if err := chmodPrivate(path, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -132,6 +132,37 @@ func TestStoreFolderLink(t *testing.T) {
 	assertPrivate(t, folder, inUse...)
 }
 
+// A hard link under one of the database's names is refused, and the file that
+// it shares keeps its content and mode. SQLite would overwrite that file.
+func TestStoreHardLink(t *testing.T) {
+	for _, suffix := range fileSuffixes {
+		dir := t.TempDir()
+		writeStore(t, dir, testPackages)
+		path := filepath.Join(dir, fileName+suffix)
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		const content = "another file of the user's"
+		other := filepath.Join(t.TempDir(), "other")
+		if err := os.WriteFile(other, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(other, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(other, path); err != nil {
+			t.Fatal(err)
+		}
+		if s, err := Open(t.Context(), dir); !errors.Is(err, errOtherNames) {
+			t.Errorf("Open with a hard link at %s = %v, %v; want errOtherNames", fileName+suffix, s, err)
+		}
+		assertMode(t, other, 0o644)
+		if got, err := os.ReadFile(other); err != nil || string(got) != content {
+			t.Errorf("the file linked at %s holds %q, %v; want it unchanged", fileName+suffix, got, err)
+		}
+	}
+}
+
 // A link or a FIFO under one of the database's names is refused, without
 // waiting on it and without touching what a link points to.
 func TestStoreSpecialFiles(t *testing.T) {
