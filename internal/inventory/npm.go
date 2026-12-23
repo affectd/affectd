@@ -95,20 +95,25 @@ func (p pnpmLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) 
 	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
+	listed := preparePnpmLock(b)
 	in := *input
 	in.Reader = bytes.NewReader(b)
 	inv, err := p.fileExtractor.Extract(ctx, &in)
-	if err == nil && len(inv.Packages) != countPnpmPackages(b) {
+	if err == nil && len(inv.Packages) != listed {
 		err = errLockfileIncomplete
 	}
 	return inv, err
 }
 
-// countPnpmPackages returns how many packages a pnpm-lock.yaml lists. pnpm
-// writes each one on a line of its own under "packages:", indented by two
-// spaces, with its fields indented further. A file written another way gives a
-// different number than its packages, or -1.
-func countPnpmPackages(b []byte) int {
+// preparePnpmLock returns how many packages a pnpm-lock.yaml lists, and leaves
+// only the package's own name and version readable in each one's key. In lockfile
+// version 6, a key ends with the peers the package was resolved with, as in
+// "/ok@1.0.0(@types/react@18.2.0)", and those hold names and versions too.
+//
+// pnpm writes each package on a line of its own under "packages:", indented by
+// two spaces, with its fields indented further. A file written another way gives
+// a different number than its packages, or -1.
+func preparePnpmLock(b []byte) int {
 	n := 0
 	inPackages := false
 	for line := range bytes.Lines(b) {
@@ -127,9 +132,21 @@ func countPnpmPackages(b []byte) int {
 		// A very long key is written as "? key", and its value after ": ".
 		if inPackages && bytes.HasPrefix(line, []byte("  ")) && line[2] != ' ' && line[2] != ':' {
 			n++
+			if i := bytes.IndexByte(line, '('); i >= 0 {
+				blankSeparators(line[i:])
+			}
 		}
 	}
 	return n
+}
+
+// blankSeparators overwrites the characters that separate names and versions.
+func blankSeparators(b []byte) {
+	for i, c := range b {
+		if c == '/' || c == '@' {
+			b[i] = '_'
+		}
+	}
 }
 
 // errAliasChain means a yarn.lock names a package through a chain of aliases,

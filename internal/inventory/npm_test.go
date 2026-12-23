@@ -111,6 +111,11 @@ func TestInventoryPnpmLockfileComplete(t *testing.T) {
 		{"v6 local folder", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  /ok@1.0.0:\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n", ok, ErrUnparsable},
 		{"v6 local folder with a version", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n    version: 1.0.0\n",
 			[]Package{{Ecosystem: NPM, Name: "local", Version: "1.0.0"}}, nil},
+		{"v6 peers", lock, "lockfileVersion: '6.0'\n\npackages:\n\n" +
+			"  /ok@1.0.0(@types/react@19.3.4)(react-dom@17.0.2)(react@17.0.2):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n" +
+			"  /ok@1.0.0(@types/react@19.3.4)(react-dom@18.2.0(react@18.2.0)):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n" +
+			"  /@scope/ok@2.0.0(@types/react@19.3.4):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n",
+			[]Package{{Ecosystem: NPM, Name: "@scope/ok", Version: "2.0.0"}, {Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, nil},
 		{"not as pnpm writes it", lock, "lockfileVersion: '9.0'\npackages: {ok@1.0.0: {}, local@file:local: {}}\n", ok, ErrUnparsable},
 	})
 }
