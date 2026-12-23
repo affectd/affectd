@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -480,18 +479,6 @@ func TestMCPAddresses(t *testing.T) {
 	}
 }
 
-// symlink makes a link. Windows allows that only to some users.
-func symlink(t *testing.T, target, link string) {
-	t.Helper()
-	err := os.Symlink(filepath.FromSlash(target), link)
-	if err != nil && runtime.GOOS == "windows" {
-		t.Skipf("can't make links here: %v", err)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Links to one file cost nothing to make, so all of them together may have only
 // what one file may. They don't take that from links to other files.
 func TestInventoryMCPLinkLimits(t *testing.T) {
@@ -504,18 +491,14 @@ func TestInventoryMCPLinkLimits(t *testing.T) {
 	servers.WriteString("}}")
 	big := `{"mcpServers":{}}` + strings.Repeat(" ", maxMCPConfigSize/2)
 	fakemachine.WriteFiles(t, dir, map[string]string{"servers": servers.String(), "big": big, "other": `{"mcpServers":{"other":{"command":"npx"}}}`, "z/.mcp.json": servers.String()})
-	link := func(target, dirName string) {
-		if err := os.Mkdir(filepath.Join(dir, dirName), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		symlink(t, "../"+target, filepath.Join(dir, dirName, ".mcp.json"))
-	}
-	link("servers", "a1")
-	link("servers", "a2")
-	link("servers", "a3") // no servers are left for it
-	link("big", "b1")
-	link("big", "b2") // no size is left for it
-	link("other", "c1")
+	writeLinks(t, dir, map[string]string{
+		"a1/.mcp.json": "../servers",
+		"a2/.mcp.json": "../servers",
+		"a3/.mcp.json": "../servers", // no servers are left for it
+		"b1/.mcp.json": "../big",
+		"b2/.mcp.json": "../big", // no size is left for it
+		"c1/.mcp.json": "../other",
+	})
 
 	res := scanDir(t, dir)
 
@@ -538,74 +521,101 @@ func TestInventoryMCPLinkLimits(t *testing.T) {
 	}
 }
 
-// The walk doesn't follow links, but a config is often one into a dotfiles
-// folder, where nothing about the file's own name says what it is.
+// Other links aren't followed, but a configuration is often one into a dotfiles
+// folder, where nothing about the file's own name says what it is. It is read or
+// gives one error, and a link to an editor's folder gives one for the extensions
+// that it can hide.
 func TestInventoryMCPLinks(t *testing.T) {
-	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{
-		"dotfiles/cursor.json":              `{"mcpServers":{"file":{"command":"npx"}}}`,
-		"dotfiles/windsurf/mcp_config.json": `{"mcpServers":{"folder":{"command":"npx"}}}`,
-		"dotfiles/cursor/mcp.json":          `{"mcpServers":{"editor":{"command":"npx"}}}`,
-		"home/.codeium/x":                   "",
-		"home/a/.cursor/x":                  "",
-		"home/b/x":                          "",
-		"home/c/x":                          "",
-		"home/d/x":                          "",
-	})
-	for link, target := range map[string]string{
-		"home/a/.cursor/mcp.json": "../../../dotfiles/cursor.json",
-		"home/.codeium/windsurf":  "../../dotfiles/windsurf",
-		"home/b/.cursor":          "../../dotfiles", // holds no mcp.json
-		"home/c/.mcp.json":        "gone",
-		"home/c/.claude.json":     "../../../outside",
-		"home/d/.cursor":          "../../dotfiles/cursor",
+	outside := t.TempDir()
+	const config = `{"mcpServers":{"s":{"command":"npx"}}}`
+	fakemachine.WriteFiles(t, outside, map[string]string{"mcp.json": config})
+	server := func(source string) []MCPServer {
+		return []MCPServer{{Name: "s", Command: "npx", Source: source}}
+	}
+	type errs map[string]error
+	for _, tt := range []struct {
+		name, link, target string
+		want               []MCPServer
+		wantErrs           errs
+	}{
+		{"file", ".cursor/mcp.json", "../dotfiles/renamed", server(".cursor/mcp.json"), nil},
+		{"broken file", ".mcp.json", "dotfiles/broken", nil, errs{".mcp.json": ErrUnparsable}},
+		{"file over the limit", ".mcp.json", "dotfiles/large", nil, errs{".mcp.json": safeio.ErrTooLarge}},
+		{"dangling", ".mcp.json", "gone", nil, errs{".mcp.json": ErrLinkNotFollowed}},
+		{"to itself", ".mcp.json", ".mcp.json", nil, errs{".mcp.json": ErrLinkNotFollowed}},
+		{"out of the root", ".claude.json", "../outside", nil, errs{".claude.json": ErrLinkNotFollowed}},
+		{"absolute", ".mcp.json", filepath.Join(outside, "mcp.json"), nil, errs{".mcp.json": ErrLinkNotFollowed}},
+		{"file that is a folder", ".mcp.json", "dotfiles", nil, errs{".mcp.json": safeio.ErrNotRegular}},
+
+		{"folder", ".codeium/windsurf", "../dotfiles/full", server(".codeium/windsurf/mcp_config.json"), nil},
+		{"folder without one", ".codeium", "dotfiles/empty", nil, nil},
+		{"folder that is a file", ".codeium", "dotfiles/renamed", nil, nil},
+		{"dangling folder", ".codeium", "gone", nil, errs{".codeium": ErrLinkNotFollowed}},
+		{"absolute folder", ".codeium", outside, nil, errs{".codeium": ErrLinkNotFollowed}},
+		{"folder with a dangling link", ".codeium", "dotfiles/links", nil, errs{".codeium/mcp_config.json": ErrLinkNotFollowed}},
+
+		{"editor's folder", ".cursor", "dotfiles/full", server(".cursor/mcp.json"), errs{".cursor": ErrLinkNotFollowed}},
+		{"editor's folder without one", ".cursor", "dotfiles/empty", nil, errs{".cursor": ErrLinkNotFollowed}},
+		{"dangling editor's folder", ".cursor", "gone", nil, errs{".cursor": ErrLinkNotFollowed}},
+		{"absolute editor's folder", ".devin", outside, nil, errs{".devin": ErrLinkNotFollowed}},
+
+		{"program", ".local/bin/claude", filepath.Join(outside, "mcp.json"), nil, nil},
+		{"configuration in bin", "bin/.mcp.json", "../dotfiles/renamed", server("bin/.mcp.json"), nil},
 	} {
-		symlink(t, target, filepath.Join(dir, filepath.FromSlash(link)))
-	}
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fakemachine.WriteFiles(t, dir, map[string]string{
+				"dotfiles/renamed":              config,
+				"dotfiles/broken":               "{",
+				"dotfiles/full/mcp.json":        config,
+				"dotfiles/full/mcp_config.json": config,
+				"dotfiles/empty/x":              "",
+			})
+			if err := os.WriteFile(filepath.Join(dir, "dotfiles", "large"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Truncate(filepath.Join(dir, "dotfiles", "large"), maxMCPConfigSize+1); err != nil {
+				t.Fatal(err)
+			}
+			writeLinks(t, dir, map[string]string{tt.link: tt.target, "dotfiles/links/mcp_config.json": "gone"})
 
-	res := scanDir(t, dir)
+			res := scanDir(t, dir)
 
-	assertServers(t, res.MCPServers, []MCPServer{
-		{Name: "editor", Command: "npx", Source: "home/d/.cursor/mcp.json"},
-		{Name: "file", Command: "npx", Source: "home/a/.cursor/mcp.json"},
-		{Name: "folder", Command: "npx", Source: "home/.codeium/windsurf/mcp_config.json"},
-	})
-	// A link out of the root isn't followed, and that is reported. So is one
-	// to an editor's folder, for the extensions that it can hide.
-	want := []string{"home/b/.cursor", "home/c/.claude.json", "home/d/.cursor"}
-	if len(res.Errors) != len(want) {
-		t.Fatalf("Errors = %v, want one for each of %q", res.Errors, want)
-	}
-	for i, e := range res.Errors {
-		if toEditor := e.Path != "home/c/.claude.json"; e.Path != want[i] || errors.Is(e, ErrLinkNotFollowed) != toEditor {
-			t.Errorf("unexpected error %v for %s", e, want[i])
-		}
+			assertServers(t, res.MCPServers, tt.want)
+			if len(res.Errors) != len(tt.wantErrs) {
+				t.Errorf("Errors = %v, want %v", res.Errors, tt.wantErrs)
+			}
+			for _, e := range res.Errors {
+				if want := tt.wantErrs[e.Path]; want == nil || !errors.Is(e, want) {
+					t.Errorf("unexpected error %v", e)
+				}
+			}
+		})
 	}
 }
 
 // Following a link takes time even if it leads to no configuration, so only so
 // many are tried. The rest are reported, one error for each link.
 func TestInventoryMCPTooManyLinks(t *testing.T) {
+	// Each is tried itself, and then for the four configurations it could hold.
+	const allowed = maxMCPLinks / 5
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{"empty/x": ""})
-	// Each could hold four configurations.
-	const links = maxMCPLinks/4 + 2
-	for i := range links {
-		folder := filepath.Join(dir, fmt.Sprintf("p%03d", i))
-		if err := os.Mkdir(folder, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		symlink(t, "../empty", filepath.Join(folder, ".codeium"))
+	links := map[string]string{"q/.cursor": "../empty"} // could also hide extensions
+	for i := range allowed + 1 {
+		links[fmt.Sprintf("p%03d/.codeium", i)] = "../empty"
 	}
+	writeLinks(t, dir, links)
 
 	res := scanDir(t, dir)
 
-	if len(res.Errors) != 2 {
-		t.Fatalf("got %d errors, want 2: %v", len(res.Errors), res.Errors)
+	want := []string{fmt.Sprintf("p%03d/.codeium", allowed), "q/.cursor"}
+	if len(res.Errors) != len(want) {
+		t.Fatalf("got %d errors, want %d: %v", len(res.Errors), len(want), res.Errors)
 	}
 	for i, e := range res.Errors {
-		if want := fmt.Sprintf("p%03d/.codeium", links-2+i); e.Path != want || !errors.Is(e, ErrIncomplete) {
-			t.Errorf("got error %v, want ErrIncomplete for %s", e, want)
+		if e.Path != want[i] || !errors.Is(e, ErrLinkNotFollowed) {
+			t.Errorf("got error %v, want ErrLinkNotFollowed for %s", e, want[i])
 		}
 	}
 }

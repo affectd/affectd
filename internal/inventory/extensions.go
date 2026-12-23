@@ -80,9 +80,10 @@ func isExtensionsDir(dir string) bool {
 
 // linkHidesExtensions reports whether a link at p can lead to extensions that
 // the scan misses. They are recognised by the editor's path to them, and the
-// walk reaches the link's target under another path, if at all.
+// walk reaches the link's target under another path, if at all. A link named
+// after its extension hides nothing.
 func linkHidesExtensions(p string) bool {
-	return isEditorFolder(p) || isExtensionsDir(p) || isExtensionsDir(path.Dir(p))
+	return isEditorFolder(p) || isExtensionsDir(p) || isExtensionsDir(path.Dir(p)) && len(namedByFolder(p)) == 0
 }
 
 // extensionList reads extensions.json, an array in which the editor records
@@ -230,7 +231,7 @@ func namedByFolder(p string) []Package {
 	folder = platformSuffix.ReplaceAllString(folder, "")
 	var pkgs []Package
 	for _, m := range versionStart.FindAllStringIndex(folder, -1) {
-		id, version := folder[:m[0]], folder[m[0]+1:]
+		id, version, _ := identity(&extractor.Package{Name: folder[:m[0]], Version: folder[m[0]+1:]})
 		if publisher, name, _ := strings.Cut(id, "."); publisher != "" && name != "" {
 			pkgs = append(pkgs, Package{Ecosystem: VSCode, Name: VSCode.normalize(id), Version: version})
 		}

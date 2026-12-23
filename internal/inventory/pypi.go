@@ -509,11 +509,12 @@ func (m installedMetadata) Extract(ctx context.Context, input *filesystem.ScanIn
 	inv, err := m.parser.Extract(ctx, withContents(input, b))
 	name, version := m.nameFromPath(input.Path)
 	listed := slices.ContainsFunc(inv.Packages, func(p *extractor.Package) bool {
-		// Directory names have "_" where the version has "-".
+		// Directory names have "_" where the version has "-", and some have no
+		// version.
 		return PyPI.normalize(p.Name) == PyPI.normalize(name) &&
-			strings.ReplaceAll(p.Version, "-", "_") == strings.ReplaceAll(version, "-", "_")
+			(version == "" || strings.ReplaceAll(p.Version, "-", "_") == strings.ReplaceAll(version, "-", "_"))
 	})
-	if !listed && (version != "" || len(inv.Packages) == 0) {
+	if !listed {
 		inv.Packages = append(inv.Packages, &extractor.Package{Name: name, Version: version})
 	}
 	return inv, err

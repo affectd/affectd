@@ -46,7 +46,7 @@ func TestInventoryNpmHostile(t *testing.T) {
 	}
 	assertPackages(t, res.Packages, want)
 
-	wantErrs := map[string]error{h.Oversized: safeio.ErrTooLarge}
+	wantErrs := map[string]error{h.Link: ErrLinkNotFollowed, h.Oversized: safeio.ErrTooLarge}
 	if !asRoot {
 		wantErrs[h.Unreadable] = fs.ErrPermission
 	}
@@ -99,7 +99,10 @@ func TestInventoryExtensionsHostile(t *testing.T) {
 		{VSCode, "fakepub.link-inside", "1.0.0", []string{".vscode/extensions/fakepub.link-inside-1.0.0"}},
 		{VSCode, "fakepub.linked", "2.0.0", []string{".vscode/extensions/extensions.json"}},
 	}
-	wantErrs := map[string]error{folder + "/package.json": safeio.ErrTooLarge}
+	wantErrs := map[string]error{
+		folder + "/package.json":                                    safeio.ErrTooLarge,
+		".vscode/extensions/fakepub.link-inside-1.0.0/package.json": ErrLinkNotFollowed,
+	}
 	if os.Geteuid() == 0 {
 		// Root reads the unreadable directory anyway.
 		want = append(want, Package{VSCode, "outside.root", "6.6.6", []string{".vscode/extensions/" + h.Unreadable + "/package.json"}})
@@ -129,11 +132,12 @@ func TestInventoryExtensionsLinked(t *testing.T) {
 		"dev/list.json":                                  `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
 	})
 	reported := map[string]string{
-		".vscode/extensions":                 "../dotfiles/extensions",
-		".vscode-insiders":                   "dotfiles",
-		".windsurf/extensions":               outside,
-		".cursor/extensions/ext":             "../../dev/ext",
-		".cursor/extensions/extensions.json": "../../dev/list.json",
+		".vscode/extensions":                     "../dotfiles/extensions",
+		".vscode-insiders":                       "dotfiles",
+		".windsurf/extensions":                   outside,
+		".cursor/extensions/ext":                 "../../dev/ext",
+		".cursor/extensions/extensions.json":     "../../dev/list.json",
+		".cursor/extensions/copied/package.json": "../../../dev/ext/package.json",
 	}
 	links := map[string]string{
 		// The link's own name says which extension it is.
@@ -145,14 +149,7 @@ func TestInventoryExtensionsLinked(t *testing.T) {
 		".cursor/extensions/pub.named-2.0.0/readme": "../../../dev/list.json",
 	}
 	maps.Copy(links, reported)
-	for link, target := range links {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, link)), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeLinks(t, dir, links)
 
 	res := scanDir(t, dir)
 
@@ -183,7 +180,7 @@ func TestInventoryPyPIHostile(t *testing.T) {
 	res := scanDir(t, dir)
 
 	want := []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}}
-	wantErrs := map[string]error{h.Oversized: safeio.ErrTooLarge, "requirements.txt": ErrIncomplete}
+	wantErrs := map[string]error{h.Link: ErrLinkNotFollowed, h.Oversized: safeio.ErrTooLarge, "requirements.txt": ErrIncomplete}
 	if os.Geteuid() == 0 {
 		// Root reads the unreadable directory anyway.
 		want = append([]Package{{PyPI, "outside-root", "6.6.6", []string{"unreadable/uv.lock"}}}, want...)
@@ -216,7 +213,7 @@ func TestInventoryMCPHostile(t *testing.T) {
 	var want []MCPServer
 	wantErrs := map[string]error{
 		h.Oversized:                safeio.ErrTooLarge,
-		"escape-file/.mcp.json":    nil, // os.Root's error for this has no name
+		h.Link:                     ErrLinkNotFollowed,
 		"escape-file/.claude.json": safeio.ErrNotRegular,
 	}
 	if os.Geteuid() == 0 {
@@ -230,7 +227,7 @@ func TestInventoryMCPHostile(t *testing.T) {
 		t.Errorf("Errors = %v, want %v", res.Errors, wantErrs)
 	}
 	for _, e := range res.Errors {
-		if want, ok := wantErrs[e.Path]; !ok || want != nil && !errors.Is(e, want) {
+		if want, ok := wantErrs[e.Path]; !ok || !errors.Is(e, want) {
 			t.Errorf("unexpected error %v", e)
 		}
 	}

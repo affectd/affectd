@@ -114,13 +114,13 @@ var (
 	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
-	// or MCP servers in a way the scan can't follow. Those it could follow are
-	// reported. It also means that a limit was reached, on the servers read or
-	// on the links followed, so a file behind a link may not have been read.
+	// or MCP servers in a way the scan can't follow, or more servers than it
+	// reads. Those it could follow are reported.
 	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify, or more than it reads")
-	// ErrLinkNotFollowed means a link stands where an editor keeps its
-	// extensions, so the scan may have missed some.
-	ErrLinkNotFollowed = errors.New("extensions behind this link were not scanned")
+	// ErrLinkNotFollowed means a link has a name that the scan looks for, or
+	// stands where an editor keeps its extensions. Its target is scanned only
+	// if the walk finds it under such a name too.
+	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
@@ -165,15 +165,24 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
 		s.trackFolder(path, d)
-		// Symlinks aren't followed: whatever they point to inside the root
-		// is reached by the walk itself. Directories, FIFOs, sockets and
-		// devices hold no packages. A link to an MCP configuration is read,
-		// because the name of its target may not say what it is.
-		if d.Type().IsRegular() {
+		// Links aren't followed: whatever they point to inside the root is
+		// reached by the walk itself, though maybe under a name that no
+		// extractor wants. Only those to MCP configurations are, because
+		// people keep these elsewhere. Directories, FIFOs, sockets and devices
+		// hold no packages, but the name of an extension's folder says what it
+		// is.
+		switch {
+		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
-		} else {
-			s.nameExtension(path, d)
-			s.scanLinked(ctx, path, d)
+		case isLink(d.Type()):
+			s.nameExtension(path)
+			if configs := linkedMCPConfigs(path); len(configs) > 0 {
+				s.scanLinked(ctx, path, d, configs)
+			} else {
+				s.skipLink(path, d)
+			}
+		default:
+			s.nameExtension(path)
 		}
 		return nil
 	})
@@ -222,15 +231,35 @@ func (s *scanner) trackFolder(path string, d fs.DirEntry) {
 	}
 }
 
-// nameExtension records the extension that the folder at path, or the link to
-// one, is named after. It reports a link that can hide extensions: they are the
-// exception to the walk reaching whatever a link points to.
-func (s *scanner) nameExtension(path string, d fs.DirEntry) {
-	named := namedByFolder(path)
-	for _, p := range named {
+// nameExtension records the extension that the folder at path, or a link to
+// one, is named after.
+func (s *scanner) nameExtension(path string) {
+	for _, p := range namedByFolder(path) {
 		s.add(p, path)
 	}
-	if isLink(d.Type()) && len(named) == 0 && linkHidesExtensions(path) {
+}
+
+// isLink reports whether a directory entry of this type is a link. Go calls a
+// Windows junction irregular, not a symlink.
+func isLink(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
+}
+
+// skipLink reports the link at path if an extractor wants a file of that name or
+// the link can hide extensions, and the package that the path itself names.
+func (s *scanner) skipLink(path string, d fs.DirEntry) {
+	api := newFileAPI(path, d)
+	hides := linkHidesExtensions(path)
+	for _, ex := range s.extractors {
+		if wanted, err := fileRequired(ex, api); !wanted && err == nil {
+			continue
+		}
+		hides = true
+		for _, p := range ex.namedBy(path) {
+			s.add(p, path)
+		}
+	}
+	if hides {
 		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
 	}
 }
@@ -258,21 +287,52 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 	}
 }
 
-// scanLinked runs scanFile on each MCP configuration behind the link at path,
-// if there are any.
-func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry) {
-	for _, config := range linkedMCPConfigs(path, d) {
-		if s.linked == maxMCPLinks {
-			s.errors = append(s.errors, FileError{path, ErrIncomplete})
-			return
-		}
-		s.linked++
+// scanLinked reads configs, the MCP configurations that can be behind the link at
+// path. A link that wasn't followed gives one error, however many it can hide.
+func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, configs []string) {
+	missed := linkHidesExtensions(path)
+	s.linked += 1 + len(configs)
+	toFile, err := s.resolveLink(ctx, path)
+	switch {
+	case err != nil:
+		missed, configs = true, nil
+	case toFile && configs[0] != path:
+		configs = nil // they would be in a folder
+	}
+	for _, config := range configs {
 		before := len(s.errors)
 		s.scanFile(ctx, config, d)
-		if len(s.errors) > before && errors.Is(s.errors[before], fs.ErrNotExist) {
-			s.errors = s.errors[:before]
+		if len(s.errors) == before || !errors.Is(s.errors[before], fs.ErrNotExist) {
+			continue
+		}
+		s.errors = s.errors[:before]
+		// The folder doesn't hold it, or holds a link that leads nowhere.
+		if link, err := s.root.IsSymlink(config); err == nil && link {
+			s.errors = append(s.errors, FileError{config, ErrLinkNotFollowed})
 		}
 	}
+	if missed {
+		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+	}
+}
+
+// resolveLink reports whether the link at path leads to a file, and returns an
+// error if it can't be followed or too many were.
+func (s *scanner) resolveLink(ctx context.Context, path string) (toFile bool, err error) {
+	if s.linked > maxMCPLinks {
+		return false, ErrLinkNotFollowed
+	}
+	f, err := s.root.Open(ctx, path, maxMCPConfigSize)
+	switch {
+	case errors.Is(err, safeio.ErrTooLarge):
+		return true, nil
+	case errors.Is(err, safeio.ErrNotRegular):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	_ = f.Close() // read-only, so closing can't lose data
+	return true, nil
 }
 
 func (s *scanner) add(p Package, path string) {

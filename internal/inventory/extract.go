@@ -48,6 +48,10 @@ func (ex ecosystemExtractor) namedBy(path string) []Package {
 		return nil
 	}
 	name, version := namer.nameFromPath(path)
+	name, version, _ = identity(&extractor.Package{Name: name, Version: version})
+	if name == "" {
+		return nil
+	}
 	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version}}
 }
 
@@ -119,9 +123,8 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 	}
 	// A file counts as read only if it was read to its end, or not at all, as
 	// when an npm-shrinkwrap.json takes precedence over the package-lock.json
-	// beside it. A link that was refused may lead to the file that really
-	// counts.
-	if err == nil && (r.n > 0 && !r.eof || fsys.refusedLink) {
+	// beside it.
+	if err == nil && r.n > 0 && !r.eof {
 		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
 	pkgs := make([]Package, 0, len(found))
@@ -218,10 +221,6 @@ type scanFS struct {
 	root    *safeio.Root
 	maxSize int64
 	opened  []*safeio.File
-	// refusedLink is set when a file wasn't opened because it is a link inside
-	// the root. The scan doesn't read files through links, so an extractor
-	// mustn't take it that this one is read elsewhere.
-	refusedLink bool
 }
 
 func (s *scanFS) Open(name string) (fs.File, error) {
@@ -233,8 +232,9 @@ func (s *scanFS) Open(name string) (fs.File, error) {
 		return nil, err
 	}
 	s.opened = append(s.opened, f)
+	// The scan doesn't read files through links, so an extractor mustn't take
+	// it that this one is read elsewhere. The walk reports the link.
 	if link, err := s.root.IsSymlink(name); err != nil || link {
-		s.refusedLink = true
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	return f, nil
