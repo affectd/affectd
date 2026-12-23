@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -207,8 +208,8 @@ func FuzzExtractExtensions(f *testing.F) {
 			t.Fatalf("scan error = %v", err)
 		}
 		for _, p := range res.Packages {
-			if p.Ecosystem != VSCode || p.Name == "" || p.Name != VSCode.normalize(p.Name) || p.Version == "" || !slices.Equal(p.Locations, []string{name}) {
-				t.Errorf("package %+v, want an extension with a normalised name and a version, found in %q", p, name)
+			if p.Ecosystem != VSCode || p.Name == "" || p.Name != VSCode.normalize(p.Name) || p.Version == "" || slices.ContainsFunc(p.Locations, func(l string) bool { return l != name && l != path.Dir(name) }) {
+				t.Errorf("package %+v, want an extension with a normalised name and a version, found in %q or its folder", p, name)
 			}
 		}
 		for _, e := range res.Errors {

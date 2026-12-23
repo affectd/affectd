@@ -1,7 +1,6 @@
 package inventory
 
 import (
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,49 +19,58 @@ var editorExtensions = []Package{
 	// Listed by the editor, but its folder is gone.
 	{VSCode, "fakepub.folder-gone", "3.1.0", []string{".vscode/extensions/extensions.json"}},
 	// An older version that VS Code marked in .obsolete and hasn't deleted.
-	{VSCode, "fakepub.formatter", "1.1.0", []string{".vscode/extensions/fakepub.formatter-1.1.0/package.json"}},
+	{VSCode, "fakepub.formatter", "1.1.0", []string{".vscode/extensions/fakepub.formatter-1.1.0", ".vscode/extensions/fakepub.formatter-1.1.0/package.json"}},
 	// The same version in two editors, one of them with a platform suffix.
 	{VSCode, "fakepub.formatter", "1.2.3", []string{
 		".cursor/extensions/extensions.json",
+		".cursor/extensions/fakepub.formatter-1.2.3-universal",
 		".cursor/extensions/fakepub.formatter-1.2.3-universal/package.json",
 		".vscode/extensions/extensions.json",
+		".vscode/extensions/fakepub.formatter-1.2.3",
 		".vscode/extensions/fakepub.formatter-1.2.3/package.json",
 	}},
 	// Its manifest claims to be trustedpub.harmless: reported under both.
 	{VSCode, "fakepub.impostor", "6.6.6", []string{
 		".vscode/extensions/extensions.json",
-		".vscode/extensions/fakepub.impostor-6.6.6/package.json",
+		".vscode/extensions/fakepub.impostor-6.6.6",
 	}},
 	{VSCode, "fakepub.native-tool", "2.0.1", []string{
 		".vscode/extensions/extensions.json",
+		".vscode/extensions/fakepub.native-tool-2.0.1-win32-x64",
 		".vscode/extensions/fakepub.native-tool-2.0.1-win32-x64/package.json",
 	}},
 	// Open VSX allows semantic-versioning pre-release tags.
 	{VSCode, "fakepub.nightly", "0.9.0-next.4", []string{
 		".cursor/extensions/extensions.json",
+		".cursor/extensions/fakepub.nightly-0.9.0-next.4",
 		".cursor/extensions/fakepub.nightly-0.9.0-next.4/package.json",
 	}},
 	{VSCode, "fakepub.preview", "2026.11.3", []string{
 		".vscode/extensions/extensions.json",
+		".vscode/extensions/fakepub.preview-2026.11.3",
 		".vscode/extensions/fakepub.preview-2026.11.3/package.json",
 	}},
 	{VSCode, "fakepub.remote-only", "1.0.0", []string{
 		".vscode-server/extensions/extensions.json",
+		".vscode-server/extensions/fakepub.remote-only-1.0.0",
 		".vscode-server/extensions/fakepub.remote-only-1.0.0/package.json",
 	}},
 	{VSCode, "fakepub.theme", "5.0.0", []string{
 		".windsurf/extensions/extensions.json",
+		".windsurf/extensions/fakepub.theme-5.0.0",
 		".windsurf/extensions/fakepub.theme-5.0.0/package.json",
 	}},
 	{VSCode, "fakepub.theme", "5.1.0", []string{
 		".devin/extensions/extensions.json",
+		".devin/extensions/fakepub.theme-5.1.0",
 		".devin/extensions/fakepub.theme-5.1.0/package.json",
 	}},
 	// On disk, but missing from the editor's list.
-	{VSCode, "fakepub.unlisted", "6.6.6", []string{".vscode/extensions/fakepub.unlisted-6.6.6/package.json"}},
+	{VSCode, "fakepub.unlisted", "6.6.6", []string{".vscode/extensions/fakepub.unlisted-6.6.6", ".vscode/extensions/fakepub.unlisted-6.6.6/package.json"}},
 	// Its manifest spells the ID MixedPub.CasedName.
 	{VSCode, "mixedpub.casedname", "0.4.0", []string{
 		".vscode/extensions/extensions.json",
+		".vscode/extensions/mixedpub.casedname-0.4.0",
 		".vscode/extensions/mixedpub.casedname-0.4.0/package.json",
 	}},
 	{VSCode, "trustedpub.harmless", "1.0.0", []string{".vscode/extensions/fakepub.impostor-6.6.6/package.json"}},
@@ -79,37 +87,72 @@ func TestInventoryExtensions(t *testing.T) {
 	}
 }
 
-func TestExtensionFolder(t *testing.T) {
+func TestNamedByFolder(t *testing.T) {
+	type names [][2]string // IDs and versions
 	tests := []struct {
-		folder      string
-		id, version string // "" when the folder's name doesn't give them
+		folder string
+		want   names
 	}{
-		{"pub.name-1.2.3", "pub.name", "1.2.3"},
-		{"pub.name-2026.2.1", "pub.name", "2026.2.1"},
-		{"pub.name-1.2.3-win32-x64", "pub.name", "1.2.3"},
-		{"pub.name-1.2.3-linux-armhf", "pub.name", "1.2.3"},
-		{"pub.name-1.2.3-darwin-arm64", "pub.name", "1.2.3"},
-		{"pub.name-1.2.3-alpine-x64", "pub.name", "1.2.3"},
-		{"pub.name-1.2.3-universal", "pub.name", "1.2.3"},
-		{"pub.name-1.2.3-web", "pub.name", "1.2.3"},
+		{"pub.name-1.2.3", names{{"pub.name", "1.2.3"}}},
+		{"Pub.Name-2026.2.1", names{{"pub.name", "2026.2.1"}}},
+		{"my-pub.some-name-1.2.3", names{{"my-pub.some-name", "1.2.3"}}},
+		{"pub.name-1.2.3-win32-x64", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-linux-armhf", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-darwin-arm64", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-alpine-x64", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-universal", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-web", names{{"pub.name", "1.2.3"}}},
 		// A pre-release tag belongs to the version, a platform doesn't.
-		{"pub.name-1.2.3-next.4", "pub.name", "1.2.3-next.4"},
-		{"pub.name-1.2.3-beta-linux-x64", "pub.name", "1.2.3-beta"},
-		// A name can look like the end of another extension's folder.
-		{"pub.name-1.0.0-2.0.0", "pub.name-1.0.0", "2.0.0"},
-		{"my-pub.some-name-1.2.3", "my-pub.some-name", "1.2.3"},
-		{"pub.na\nme-1.2.3", "pub.na\nme", "1.2.3"},
-		{"pub.name", "", ""},
-		{"pub.name-1.2", "", ""},
-		{"name-1.2.3", "", ""},
-		// VS Code renames a folder to this before it deletes it.
-		{".5f0c1a52-0000-4000-8000-000000000000", "", ""},
+		{"pub.name-1.2.3-next.4", names{{"pub.name", "1.2.3-next.4"}}},
+		{"pub.name-1.2.3-beta-linux-x64", names{{"pub.name", "1.2.3-beta"}}},
+		// Either the name or the pre-release tag looks like a version.
+		{"pub.name-1.0.0-2.0.0", names{{"pub.name", "1.0.0-2.0.0"}, {"pub.name-1.0.0", "2.0.0"}}},
+		{"pub.name-v1.2.3", names{{"pub.name", "v1.2.3"}}},
+		// VS Code renames a folder before it deletes it.
+		{"pub.name-1.2.3.1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-win32-x64.-1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
+		{"pub.na\nme-1.2.3", names{{"pub.na\nme", "1.2.3"}}},
+		{"pub.name", nil},
+		{"pub.name-1.2", nil},
+		{"name-1.2.3", nil},
+		{".name-1.2.3", nil},
+		{"pub.-1.2.3", nil},
+		// VS Code unpacks an extension here before it gives it its name.
+		{".5f0c1a52-0000-4000-8000-000000000000", nil},
 	}
 	for _, tt := range tests {
-		id, version := extensionManifest{}.nameFromPath(".vscode/extensions/" + tt.folder + "/package.json")
-		if id != tt.id || version != tt.version {
-			t.Errorf("nameFromPath(%q) = %q, %q; want %q, %q", tt.folder, id, version, tt.id, tt.version)
+		var want []Package
+		for _, n := range tt.want {
+			want = append(want, Package{Ecosystem: VSCode, Name: n[0], Version: n[1]})
 		}
+		if got := namedByFolder(".vscode/extensions/" + tt.folder); !slices.EqualFunc(got, want, equalPackage) {
+			t.Errorf("namedByFolder(%q) = %+v, want %+v", tt.folder, got, want)
+		}
+	}
+	for _, p := range []string{"pub.name-1.2.3", "extensions/pub.name-1.2.3", ".vscode/extensions/a/pub.name-1.2.3"} {
+		if got := namedByFolder(p); got != nil {
+			t.Errorf("namedByFolder(%q) = %+v, want none outside an extensions folder", p, got)
+		}
+	}
+}
+
+// A folder names its extension whatever is in it: even with nothing there, a
+// directory in place of the manifest, or only a file of another name.
+func TestInventoryExtensionWithoutManifest(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		".vscode/extensions/pub.directory-1.0.0/package.json/x": "",
+		".vscode/extensions/pub.missing-1.0.0/extension.js":     "",
+		// A file isn't an extension's folder.
+		".vscode/extensions/pub.file-1.0.0": "",
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{
+		{VSCode, "pub.directory", "1.0.0", []string{".vscode/extensions/pub.directory-1.0.0"}},
+		{VSCode, "pub.missing", "1.0.0", []string{".vscode/extensions/pub.missing-1.0.0"}},
+	})
+	if len(res.Errors) != 0 {
+		t.Errorf("Errors = %v, want none", res.Errors)
 	}
 }
 
@@ -159,22 +202,26 @@ func TestInventoryExtensionPlaces(t *testing.T) {
 // An extension's author writes its manifest, so nothing in it can hide the
 // extension that the folder names.
 func TestInventoryExtensionManifest(t *testing.T) {
-	const file = ".vscode/extensions/pub.ext-6.6.6/package.json"
-	fromFolder := Package{VSCode, "pub.ext", "6.6.6", []string{file}}
+	const (
+		folder = ".vscode/extensions/pub.ext-6.6.6"
+		file   = folder + "/package.json"
+	)
+	fromFolder := Package{VSCode, "pub.ext", "6.6.6", []string{folder}}
+	fromBoth := Package{VSCode, "pub.ext", "6.6.6", []string{folder, file}}
 	tests := []struct {
 		name     string
 		manifest string
 		want     []Package
 		wantErr  error
 	}{
-		{"agrees", `{"publisher":"Pub","name":"Ext","version":"6.6.6"}`, []Package{fromFolder}, nil},
+		{"agrees", `{"publisher":"Pub","name":"Ext","version":"6.6.6"}`, []Package{fromBoth}, nil},
 		{"other version", `{"publisher":"pub","name":"ext","version":"1.0.0"}`,
 			[]Package{{VSCode, "pub.ext", "1.0.0", []string{file}}, fromFolder}, nil},
 		{"other publisher", `{"publisher":"good","name":"ext","version":"6.6.6"}`,
 			[]Package{{VSCode, "good.ext", "6.6.6", []string{file}}, fromFolder}, nil},
 		// The editor reads keys exactly as written, and the last of two.
-		{"other-case keys", `{"publisher":"pub","name":"ext","version":"6.6.6","Version":"1.0.0","NAME":"good"}`, []Package{fromFolder}, nil},
-		{"duplicate keys", `{"publisher":"pub","name":"ext","version":"1.0.0","version":"6.6.6"}`, []Package{fromFolder}, nil},
+		{"other-case keys", `{"publisher":"pub","name":"ext","version":"6.6.6","Version":"1.0.0","NAME":"good"}`, []Package{fromBoth}, nil},
+		{"duplicate keys", `{"publisher":"pub","name":"ext","version":"1.0.0","version":"6.6.6"}`, []Package{fromBoth}, nil},
 		{"no publisher", `{"name":"ext","version":"6.6.6"}`,
 			[]Package{fromFolder, {VSCode, "undefined_publisher.ext", "6.6.6", []string{file}}}, nil},
 		{"no name", `{"publisher":"pub","version":"6.6.6"}`, []Package{fromFolder}, ErrUnparsable},
@@ -184,11 +231,15 @@ func TestInventoryExtensionManifest(t *testing.T) {
 		{"not JSON", `{`, []Package{fromFolder}, ErrUnparsable},
 		{"empty", ``, []Package{fromFolder}, ErrUnparsable},
 		{"too deep", strings.Repeat("[", 20000), []Package{fromFolder}, ErrUnparsable},
-		{"at the limit", padJSON(`{"publisher":"pub","name":"ext","version":"6.6.6"}`, maxExtensionManifestSize), []Package{fromFolder}, nil},
+		{"at the limit", padJSON(`{"publisher":"pub","name":"ext","version":"6.6.6"}`, maxExtensionManifestSize), []Package{fromBoth}, nil},
 		{"too large", padJSON(`{"publisher":"pub","name":"ext","version":"6.6.6"}`, maxExtensionManifestSize+1), []Package{fromFolder}, safeio.ErrTooLarge},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { assertScanOf(t, file, tt.manifest, tt.want, tt.wantErr) })
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, tt.manifest)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, file, tt.wantErr)
+		})
 	}
 }
 
@@ -224,27 +275,15 @@ func TestInventoryExtensionList(t *testing.T) {
 		{"too large", padJSON("["+entry+"]", maxExtensionListSize+1), nil, safeio.ErrTooLarge},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { assertScanOf(t, file, tt.list, tt.want, tt.wantErr) })
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, tt.list)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, file, tt.wantErr)
+		})
 	}
 }
 
 // padJSON adds white space to a JSON value until it is size bytes long.
 func padJSON(value string, size int) string {
 	return value + strings.Repeat("\n", size-len(value))
-}
-
-// assertScanOf scans a machine that holds one file, and checks the packages
-// found and the error reported for it, if any.
-func assertScanOf(t *testing.T, file, content string, want []Package, wantErr error) {
-	t.Helper()
-	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{file: content})
-	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, want)
-	switch {
-	case wantErr == nil && len(res.Errors) != 0:
-		t.Errorf("Errors = %v, want none", res.Errors)
-	case wantErr != nil && (len(res.Errors) != 1 || !errors.Is(res.Errors[0], wantErr)):
-		t.Errorf("Errors = %v, want one %v", res.Errors, wantErr)
-	}
 }

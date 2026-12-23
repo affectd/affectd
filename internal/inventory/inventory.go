@@ -68,8 +68,9 @@ type Package struct {
 	// is its ID, publisher.name.
 	Name    string
 	Version string
-	// Locations are the files that list this version, relative to the scan
-	// root with forward slashes, sorted. There is at least one.
+	// Locations are the files that list this version, and the extension
+	// folders named after it, relative to the scan root with forward slashes,
+	// sorted. There is at least one.
 	Locations []string
 }
 
@@ -133,11 +134,16 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			s.errors = append(s.errors, FileError{path, err})
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
-		// Symlinks aren't followed: whatever they point to inside the root
-		// is reached by the walk itself. Directories, FIFOs, sockets and
-		// devices hold no packages.
 		if d.Type().IsRegular() {
 			s.scanFile(ctx, path, d)
+			return nil
+		}
+		// Symlinks aren't followed: whatever they point to inside the root
+		// is reached by the walk itself. Directories, FIFOs, sockets and
+		// devices hold no packages, but the name of an extension's folder,
+		// or of a link to one, says what it is.
+		for _, p := range namedByFolder(path) {
+			s.add(p, path)
 		}
 		return nil
 	})
@@ -167,7 +173,8 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 	// An interface already, so that each extractor's call doesn't allocate one.
 	var api filesystem.FileAPI = fileAPI{path: path, d: d}
 	for _, ex := range s.extractors {
-		wanted, err := fileRequired(ex, api)
+		// ex itself would be copied to the heap for every file.
+		wanted, err := fileRequired(ex.fileExtractor, api)
 		if err != nil {
 			s.errors = append(s.errors, FileError{path, err})
 			continue

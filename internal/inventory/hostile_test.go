@@ -64,7 +64,8 @@ func TestInventoryNpmHostile(t *testing.T) {
 }
 
 // The same tree inside an extension's folder must not lead the extension
-// extractors astray, and a manifest they refuse is still named by its folder.
+// extractors astray, and a folder still names its extension when its manifest
+// is refused or is a symlink, or when the folder itself is one.
 func TestInventoryExtensionsHostile(t *testing.T) {
 	const folder = ".vscode/extensions/fakepub.crafted-1.0.0"
 	dir := t.TempDir()
@@ -78,10 +79,22 @@ func TestInventoryExtensionsHostile(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	for link, target := range map[string]string{
+		"escape-file": "fakepub.link-inside-1.0.0",
+		"escape-dir":  "fakepub.link-1.0.0",
+	} {
+		extensions := filepath.Join(dir, ".vscode", "extensions")
+		if err := os.Rename(filepath.Join(extensions, link), filepath.Join(extensions, target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	res := scanDir(t, dir)
 
 	want := []Package{
-		{VSCode, "fakepub.crafted", "1.0.0", []string{folder + "/package.json"}},
+		{VSCode, "fakepub.crafted", "1.0.0", []string{folder}},
+		{VSCode, "fakepub.link", "1.0.0", []string{".vscode/extensions/fakepub.link-1.0.0"}},
+		{VSCode, "fakepub.link-inside", "1.0.0", []string{".vscode/extensions/fakepub.link-inside-1.0.0"}},
 		{VSCode, "fakepub.linked", "2.0.0", []string{".vscode/extensions/extensions.json"}},
 	}
 	wantErrs := map[string]error{folder + "/package.json": safeio.ErrTooLarge}

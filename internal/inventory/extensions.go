@@ -27,9 +27,10 @@ const (
 	maxExtensionManifestSize = 4 << 20
 )
 
-// editorFolders are the folders in a home directory whose "extensions" folder
-// an editor installs into. The "-server" ones are on machines that an editor
-// connects to, which include WSL and containers.
+// editorFolders are the folders whose "extensions" folder an editor installs
+// into. They are normally in a home directory, but are matched anywhere under
+// the scan root, which can hold several homes. The "-server" ones are on
+// machines that an editor connects to, which include WSL and containers.
 var editorFolders = map[string]bool{
 	".vscode":                 true,
 	".vscode-insiders":        true,
@@ -45,13 +46,15 @@ var editorFolders = map[string]bool{
 }
 
 // extensionExtractors returns the extractors for editor extensions: the
-// editor's own list of what it installed, and each extension's folder.
+// editor's own list of what it installed, and each extension's package.json.
+// The scanner also reports what the extension's folder is named after, with
+// namedByFolder.
 //
-// The two can disagree, and so can a folder's name and the package.json in it,
-// which the extension's author writes. Every extension that any of them names
-// is reported, so none can hide one that another shows. That includes folders
-// missing from the list, such as an extension that belongs to another profile,
-// or one that was removed and whose code is still on disk.
+// The three can disagree, and the extension's author writes the package.json.
+// Every extension that any of them names is reported, so none can hide one
+// that another shows. That includes folders missing from the list, such as an
+// extension that belongs to another profile, or one that was removed and whose
+// code is still on disk.
 //
 // SCALIBR's extractor isn't used: it reads only VS Code's list, never the
 // folders, and drops the whole list for one bad entry.
@@ -143,49 +146,63 @@ func (extensionManifest) FileRequired(api filesystem.FileAPI) bool {
 	return strings.EqualFold(path.Base(p), "package.json") && isExtensionsDir(path.Dir(path.Dir(p)))
 }
 
-// Extract reports the extension under the ID and version in its folder's name,
-// which the editor chose when it installed the extension, and under those in
-// the manifest, which the editor goes by when it runs it. They are normally the
-// same.
-func (m extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+// Extract reports the extension under the ID and version that the editor goes
+// by when it runs it.
+func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	b, err := io.ReadAll(input.Reader)
 	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	var inv scalibrinv.Inventory
-	if id, version := m.nameFromPath(input.Path); version != "" {
-		inv.Packages = append(inv.Packages, &extractor.Package{Name: id, Version: version})
-	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(b, &fields); err != nil {
-		return inv, err
+		return scalibrinv.Inventory{}, err
 	}
 	name, version := stringField(fields, "name"), stringField(fields, "version")
 	if name == "" || version == "" {
-		return inv, errNoIdentity
+		return scalibrinv.Inventory{}, errNoIdentity
 	}
 	publisher := stringField(fields, "publisher")
 	if publisher == "" {
 		publisher = "undefined_publisher" // as VS Code does
 	}
-	inv.Packages = append(inv.Packages, &extractor.Package{Name: publisher + "." + name, Version: version})
-	return inv, nil
+	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: publisher + "." + name, Version: version}}}, nil
 }
 
 var errNoIdentity = errors.New("package.json has no name or no version")
 
-// extensionFolder matches the folder of an installed extension,
-// publisher.name-version or publisher.name-version-platform, and captures the
-// ID and the version. The version can have a pre-release tag, which Open VSX
-// allows, so only what looks like a platform is taken for one.
-var extensionFolder = regexp.MustCompile(`(?s)^([^.]+\..+)-(\d+\.\d+\.\d+.*?)(?:-(?:(?:win32|linux|alpine|darwin)-\w+|web|universal|unknown|undefined))?$`)
+var (
+	// removedSuffix is what VS Code adds to a folder's name before it deletes
+	// the folder. One stays behind if the deletion is interrupted.
+	removedSuffix = regexp.MustCompile(`\.-?[0-9a-f]+\.vsctmp$`)
+	// platformSuffix is the platform that a folder's name ends in if the
+	// extension has a build for each. Any other suffix is a pre-release tag,
+	// which Open VSX allows, and belongs to the version.
+	platformSuffix = regexp.MustCompile(`-(?:(?:win32|linux|alpine|darwin)-\w+|web|universal|unknown|undefined)$`)
+	// versionStart matches where a version can start in a folder's name,
+	// with the prefixes that VS Code's version parser ignores.
+	versionStart = regexp.MustCompile(`-[v=\s]*\d+\.\d+\.\d+`)
+)
 
-// nameFromPath returns nothing for a folder that the editor didn't name, such
-// as one that was copied in by hand.
-func (extensionManifest) nameFromPath(p string) (id, version string) {
-	m := extensionFolder.FindStringSubmatch(path.Base(path.Dir(p)))
-	if m == nil {
-		return "", ""
+// namedByFolder returns the extension that the folder at the slash-separated
+// path p is named after, if an editor installed one there. The editor names
+// the folder publisher.name-version or publisher.name-version-platform, so an
+// extension can't hide by changing, removing or replacing its own files.
+//
+// Both a name and a pre-release tag can look like a version, so pub.x-1.0.0-2.0.0
+// can be two extensions. Both are returned, as nothing in the folder's name
+// tells which it is.
+func namedByFolder(p string) []Package {
+	if !isExtensionsDir(path.Dir(p)) {
+		return nil
 	}
-	return m[1], m[2]
+	folder := removedSuffix.ReplaceAllString(path.Base(p), "")
+	folder = platformSuffix.ReplaceAllString(folder, "")
+	var pkgs []Package
+	for _, m := range versionStart.FindAllStringIndex(folder, -1) {
+		id, version := folder[:m[0]], folder[m[0]+1:]
+		if publisher, name, _ := strings.Cut(id, "."); publisher != "" && name != "" {
+			pkgs = append(pkgs, Package{Ecosystem: VSCode, Name: VSCode.normalize(id), Version: version})
+		}
+	}
+	return pkgs
 }
