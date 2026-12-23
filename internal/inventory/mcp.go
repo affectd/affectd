@@ -64,9 +64,9 @@ const (
 	// maxMCPTextSize bounds the names, commands and URLs in one file that are
 	// looked at. 10,000 of the longest would take 16 seconds.
 	maxMCPTextSize = 4 << 20
-	// maxMCPLinks is how many paths through links are tried in one scan, most
-	// of which don't exist. Resolving one can take 30 ms if a crafted link leads
-	// through a thousand folders.
+	// maxMCPLinks is how many paths are tried in one scan, counting each link
+	// and what can be behind it. Most of them don't exist. One can take 40 ms if
+	// a crafted link leads through a thousand folders.
 	maxMCPLinks = 1_000
 	// maxMCPValueSize bounds the names, folders, commands and URLs that are
 	// looked at. Real ones are shorter. A longer value isn't cut to size,
@@ -118,31 +118,25 @@ func endsInPath(p, end string) bool {
 }
 
 // linkedMCPConfigs returns the MCP configurations that can be read through a
-// link at p, which is either to one or to a folder that holds some. The walk
+// link at p, which is either to one or to a folder that can hold some. The walk
 // can't find those by itself: it reaches what the link points to, but under a
 // name that doesn't say what it is.
 //
 // Only relative links can be read. safeio refuses absolute ones, which every
 // Windows junction is, and the scan reports those.
-func linkedMCPConfigs(p string, d fs.DirEntry) []string {
-	if !isLink(d.Type()) {
-		return nil
-	}
+func linkedMCPConfigs(p string) []string {
+	// A link in bin is to a program. Claude Code's installer makes an absolute
+	// one, bin/claude, on every machine.
+	inBin := strings.EqualFold(path.Base(path.Dir(p)), "bin")
 	var configs []string
 	for _, file := range mcpConfigFiles {
 		for end := file; end != "."; end = path.Dir(end) {
-			if endsInPath(p, end) {
+			if endsInPath(p, end) && (end == file || !inBin) {
 				configs = append(configs, p+file[len(end):])
 			}
 		}
 	}
 	return configs
-}
-
-// isLink reports whether a file of this mode is a link. Windows junctions are
-// irregular files.
-func isLink(mode fs.FileMode) bool {
-	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
 // mcpServers is the set of servers found in one scan.
