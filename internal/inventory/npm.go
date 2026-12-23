@@ -73,13 +73,9 @@ const maxManifestSize = 1 << 20
 type anyCase struct{ fileExtractor }
 
 // FileRequired ignores the case of folders too, because lockfiles inside
-// node_modules are skipped. It is asked about every file in a scan, so it
-// allocates only for a path that has capitals.
+// node_modules are skipped.
 func (a anyCase) FileRequired(api filesystem.FileAPI) bool {
-	if p := api.Path(); strings.ToLower(p) != p {
-		api = lowerCaseFile{api}
-	}
-	return a.fileExtractor.FileRequired(api)
+	return a.fileExtractor.FileRequired(lowerCaseFile{api.(*fileAPI)})
 }
 
 func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
@@ -88,10 +84,6 @@ func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scal
 	in.Path = dir + strings.ToLower(base)
 	return a.fileExtractor.Extract(ctx, &in)
 }
-
-type lowerCaseFile struct{ filesystem.FileAPI }
-
-func (f lowerCaseFile) Path() string { return strings.ToLower(f.FileAPI.Path()) }
 
 // pnpmLockfile reads a pnpm-lock.yaml and checks that every package it lists
 // was found. pnpm gives a dependency on a local folder no version, so one may
