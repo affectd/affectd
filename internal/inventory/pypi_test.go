@@ -54,6 +54,8 @@ var pythonProject = []Package{
 	// In a category of its own, beside default and develop.
 	{PyPI, "zipp", "3.21.0", []string{"pipenv-app/Pipfile.lock"}},
 	{PyPI, "zipped-egg", "1.5", []string{venv + "zipped_egg-1.5-py3.12.egg"}},
+	// An npm package without a package.json, which ships a requirements.txt.
+	{NPM, "native-addon", "", []string{"node_modules/native-addon"}},
 }
 
 func TestInventoryPyPI(t *testing.T) {
@@ -106,6 +108,17 @@ func TestInstalledDist(t *testing.T) {
 		{"METADATA", false, "", ""},
 		{"foo-1.0-py3-none-any.whl", false, "", ""},
 		{"foo-1.0-py3.12.egg", false, "", ""},
+		// pip installs a wheel that keeps the hyphens of its name.
+		{"foo-bar-1.0.dist-info/METADATA", true, "foo-bar", "1.0"},
+		{"foo-bar-1.0-py3.12.egg-info", true, "foo-bar", "1.0"},
+		{"foo-v1.0.dist-info/METADATA", true, "foo", "v1.0"},
+		{"foo-1.0-1.dist-info/METADATA", true, "foo", "1.0-1"},
+		{"src/foo-bar.egg-info/PKG-INFO", true, "foo-bar", ""},
+		// On a case-insensitive disk Python finds these too.
+		{"foo-1.0.DIST-INFO/METADATA", true, "foo", "1.0"},
+		{"foo-1.0.dist-info/metadata", true, "foo", "1.0"},
+		{"foo-1.0.Egg-Info/pkg-info", true, "foo", "1.0"},
+		{"foo-1.0-py3.12.EGG/egg-info/PKG-INFO", true, "foo", "1.0"},
 	}
 	for _, tt := range tests {
 		name, version, ok := installedDist(tt.path)
@@ -140,6 +153,8 @@ func TestInventoryInstalledMetadata(t *testing.T) {
 		// Python ends a line at a lone "\r".
 		{"carriage return", "Name: foo-bar\nSummary: x\rVersion: 2.0\nVersion: 1.0\n",
 			[]Package{fromDir, {PyPI, "foo-bar", "2.0", []string{file}}}, nil},
+		{"Windows line ends", "Name: foo-bar\r\nVersion: 2.0\r\n\r\ntext\r\n",
+			[]Package{fromDir, {PyPI, "foo-bar", "2.0", []string{file}}}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -147,6 +162,100 @@ func TestInventoryInstalledMetadata(t *testing.T) {
 			assertPackages(t, res.Packages, tt.want)
 			assertOneError(t, res, file, tt.wantErr)
 		})
+	}
+}
+
+// The metadata of a project installed in place is in a directory that names no
+// version, so without it the version isn't known.
+func TestInventoryInstalledWithoutVersion(t *testing.T) {
+	const file = "src/foo_bar.egg-info/PKG-INFO"
+	unknown := []Package{{PyPI, "foo-bar", "", []string{file}}}
+	for metadata, tt := range map[string]struct {
+		want    []Package
+		wantErr error
+	}{
+		"Name: foo-bar\nVersion: 1.0\n":        {[]Package{{PyPI, "foo-bar", "1.0", []string{file}}}, nil},
+		"Name: foo-bar\n":                      {unknown, ErrUnparsable},
+		strings.Repeat("x", maxMetadataSize+1): {unknown, safeio.ErrTooLarge},
+	} {
+		res := scanFile(t, file, metadata)
+		assertPackages(t, res.Packages, tt.want)
+		assertOneError(t, res, file, tt.wantErr)
+	}
+}
+
+// Names and versions follow the rules that npm's do: none is an address, and
+// neither is longer than its limit.
+func TestInventoryPyPITextLimits(t *testing.T) {
+	const file = "poetry.lock"
+	entry := func(name, version string) string {
+		return fmt.Sprintf("[[package]]\nname = %q\nversion = %q\n", name, version)
+	}
+	unknown := []Package{{PyPI, "six", "", []string{file}}}
+	for _, tt := range []struct {
+		name, content string
+		want          []Package
+		wantErr       error
+	}{
+		{"address as version", entry("six", "https://user:FAKE-token-0000@example.com/six.whl"), unknown, nil},
+		{"address as name", entry("https://user:FAKE-token-0000@example.com/six.whl", "1"), nil, ErrUnparsable},
+		{"long name", entry(strings.Repeat("x", maxNameLen+1), "1"), nil, ErrUnparsable},
+		{"long version", entry("six", strings.Repeat("1", maxVersionLen+1)), unknown, ErrUnparsable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, tt.content)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, file, tt.wantErr)
+		})
+	}
+}
+
+// On a disk that ignores case, package managers open these too.
+func TestInventoryPyPIFileNameCase(t *testing.T) {
+	for file, content := range map[string]string{
+		"Poetry.lock":                         "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"PDM.lock":                            "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"UV.LOCK":                             "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"PyLock.toml":                         "[[packages]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"pipfile.lock":                        `{"default":{"six":{"version":"==1.16.0"}}}`,
+		"Site-Packages/six-1.16.0-py3.12.egg": "not opened",
+	} {
+		res := scanFile(t, file, content)
+		assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{file}}})
+		assertOneError(t, res, file, nil)
+	}
+}
+
+// The folders that packages are installed into are known in any case: a lockfile
+// in one is the package author's own, and lists nothing installed here.
+func TestInventoryPyPIInstalledFolderCase(t *testing.T) {
+	six := "name = \"six\"\nversion = \"1.16.0\"\n"
+	files := map[string]string{
+		"poetry.lock":      "[[package]]\n" + six,
+		"pdm.lock":         "[[package]]\n" + six,
+		"uv.lock":          "[[package]]\n" + six,
+		"pylock.toml":      "[[packages]]\n" + six,
+		"Pipfile.lock":     `{"default":{"six":{"version":"==1.16.0"}}}`,
+		"requirements.txt": "six==1.16.0\n",
+	}
+	for _, folder := range []string{"Site-Packages/pkg/", "DIST-PACKAGES/pkg/", "Node_Modules/pkg/"} {
+		for name, content := range files {
+			res := scanFile(t, folder+name, content)
+			for _, p := range res.Packages {
+				if p.Ecosystem == PyPI {
+					t.Errorf("%s: found %+v, want no Python package", folder+name, p)
+				}
+			}
+			assertOneError(t, res, folder+name, nil)
+		}
+	}
+	for _, file := range []string{
+		"Site-Packages/six-1.16.0.dist-info/METADATA",
+		"DIST-PACKAGES/six-1.16.0.egg-info/PKG-INFO",
+	} {
+		res := scanFile(t, file, "Metadata-Version: 2.1\nName: six\nVersion: 1.16.0\n")
+		assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{file}}})
+		assertOneError(t, res, file, nil)
 	}
 }
 
@@ -162,6 +271,7 @@ func TestInventoryZippedEggs(t *testing.T) {
 	assertPackages(t, res.Packages, []Package{
 		{PyPI, "foo-bar", "1.0", []string{"lib/site-packages/foo_bar-1.0-py3.12.egg"}},
 		{PyPI, "old", "2.0", []string{"lib/dist-packages/old-2.0.egg"}},
+		{PyPI, "unnamed", "", []string{"lib/site-packages/unnamed.egg"}},
 	})
 	assertOneError(t, res, "lib/site-packages/unnamed.egg", ErrIncomplete)
 }
@@ -169,6 +279,8 @@ func TestInventoryZippedEggs(t *testing.T) {
 func TestInventoryPipfileLock(t *testing.T) {
 	const file = "Pipfile.lock"
 	six := []Package{{PyPI, "six", "1.16.0", []string{file}}}
+	// Beside six, the package a, whose version isn't known.
+	unknown := []Package{{PyPI, "a", "", []string{file}}, six[0]}
 	tests := []struct {
 		name    string
 		content string
@@ -181,12 +293,21 @@ func TestInventoryPipfileLock(t *testing.T) {
 			[]Package{six[0], {PyPI, "six", "1.17.0", []string{file}}}, nil},
 		// Pipenv's keys are case-sensitive, so only the first is real.
 		{"other case", `{"default":{"six":{"version":"==1.16.0","Version":"==6.6.6"}},"Default":null}`, six, nil},
-		{"no version", `{"default":{"six":{"version":"==1.16.0"},"mine":{"path":"."}}}`, six, nil},
-		{"not pinned", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":">=1"}}}`, six, ErrIncomplete},
-		{"version isn't text", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":1}}}`, six, ErrIncomplete},
-		{"package isn't an object", `{"default":{"six":{"version":"==1.16.0"},"a":"==1"}}`, six, ErrIncomplete},
+		{"no version", `{"default":{"six":{"version":"==1.16.0"},"a":{"path":"."}}}`, unknown, nil},
+		{"not pinned", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":">=1"}}}`, unknown, ErrIncomplete},
+		{"version isn't text", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":1}}}`, unknown, ErrIncomplete},
+		{"package isn't an object", `{"default":{"six":{"version":"==1.16.0"},"a":"==1"}}`, unknown, ErrIncomplete},
 		{"category isn't an object", `{"default":{"six":{"version":"==1.16.0"}},"docs":[]}`, six, ErrIncomplete},
 		{"not JSON", "default", nil, ErrUnparsable},
+		// Pipenv writes the name and version into one requirement line.
+		{"marker in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1;python_version>'3'"}}}`, unknown, ErrIncomplete},
+		{"brackets in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"(==1)"}}}`, unknown, ErrIncomplete},
+		{"second line in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1\nb==2"}}}`, unknown, ErrIncomplete},
+		{"version in the name", `{"default":{"six":{"version":"==1.16.0"},"a==2 #":{"version":"==1"}}}`, six, ErrIncomplete},
+		{"extra in the name", `{"default":{"six":{"version":"==1.16.0"},"a[b]":{"version":"==1"}}}`, six, ErrIncomplete},
+		{"archive with a version", `{"default":{"six":{"version":"==1.16.0","file":"https://example.com/a-1-py3-none-any.whl"}}}`, six, ErrIncomplete},
+		{"archive", `{"default":{"six":{"version":"==1.16.0"},"a":{"file":"https://example.com/a-1-py3-none-any.whl"}}}`, unknown, nil},
+		{"repository", `{"default":{"six":{"version":"==1.16.0"},"a":{"git":"https://user:FAKE-token-0000@example.com/a.git","ref":"0"}}}`, unknown, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,6 +367,32 @@ func TestInventoryRequirements(t *testing.T) {
 		{"UTF-7", "# coding: utf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
 		{"UTF-32", "\xff\xfe\x00\x00s\x00\x00\x00", nil, ErrUnparsable},
 		{"Latin-1", "# coding: latin-1\n# caf\xe9\x85six==1.16.0\n", six, nil},
+		{"UTF-7 after a vertical tab", "# coding:\vutf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
+		{"UTF-16 with two byte-order marks", "\xff\xfe" + utf16File(binary.LittleEndian), six, nil},
+		{"a comment doesn't continue", "six==1.16.0\\\n# a comment \\\na==1\n",
+			[]Package{{PyPI, "a", "1", []string{file}}, six[0]}, nil},
+		// pip splits options as a shell does.
+		{"quotes in an option", "-\"r\" base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"quoted option", "--pre '-r' base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"escape in an option", "-\\r base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"text after a quoted file", "-r \"requirements.txt\".in\nsix==1.16.0\n", six, ErrIncomplete},
+		{"short option with =", "-r =requirements/base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"file with a wide space", "-r requirements.txt\u2003x\nsix==1.16.0\n", six, ErrIncomplete},
+		{"include in brackets", "(-r notes ==1\nsix==1.16.0\n", six, ErrIncomplete},
+		{"include after an extra", "[x]-r notes==1\nsix==1.16.0\n", six, ErrIncomplete},
+		{"URL", "six==1.16.0\nhttps://example.com/a-1-py3-none-any.whl\n", six, ErrIncomplete},
+		{"named URL", "six==1.16.0\na @ https://example.com/a-1-py3-none-any.whl\n",
+			[]Package{{PyPI, "a", "", []string{file}}, six[0]}, nil},
+		{"named repository", "six==1.16.0\na[b] @ git+https://user:FAKE-token-0000@example.com/a.git@v1\n",
+			[]Package{{PyPI, "a", "", []string{file}}, six[0]}, nil},
+		{"path", "six==1.16.0\n./a-1-py3-none-any.whl\n", six, ErrIncomplete},
+		{"archive", "six==1.16.0\na-1.tar.gz\n", six, ErrIncomplete},
+		// The user's own project.
+		{"editable", "-e .\n-e \".[dev]\"\nsix==1.16.0\n", six, nil},
+		// The constraints file can hold the version of what isn't pinned here.
+		{"constraints on an unpinned package", "a\n-c constraints.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"long option for constraints", "a\n--constraint=constraints.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"constraints that the walk reads", "a\n-c dev-requirements.txt\nsix==1.16.0\n", six, nil},
 	}
 	// pip ends a line at each of these.
 	for _, newline := range []string{"\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029"} {
@@ -262,8 +409,7 @@ func TestInventoryRequirements(t *testing.T) {
 	}
 }
 
-// Every TOML lockfile goes through checkTOML. Without it, the parser runs out
-// of stack on these, which ends the test process.
+// Every TOML lockfile goes through checkTOML, which refuses deep nesting.
 func TestInventoryPyPINestedTOML(t *testing.T) {
 	nested := "a = " + strings.Repeat("[", maxTOMLLockSize/2)
 	for _, file := range []string{"poetry.lock", "pdm.lock", "uv.lock", "pylock.toml"} {
@@ -275,8 +421,44 @@ func TestInventoryPyPINestedTOML(t *testing.T) {
 	}
 }
 
-// The parser takes "Version" for "version", and picks one at random when a
-// package has both, so a file that has either must be reported.
+// Only an option line includes a file, and the packages in an included file
+// never get this file's versions.
+func TestInventoryRequirementsIncludeOnlyInOptions(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"requirements.txt": "six==1.16.0\na>1,==2\n(-r notes ==6.6.6\n[x]-r notes==6.6.6\n",
+		"notes ==6.6.6":    "victim==0.1\nother>=3\n",
+		"notes==6.6.6":     "victim==0.1\nother>=3\n",
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}})
+	assertOneError(t, res, "requirements.txt", ErrIncomplete)
+}
+
+// On a disk that ignores case, pip opens it as requirements.txt.
+func TestInventoryRequirementsNameCase(t *testing.T) {
+	res := scanFile(t, "Requirements.txt", "six==1.16.0\n")
+	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"Requirements.txt"}}})
+}
+
+// PEP 751 lets a package leave its version out, and uv.lock the user's own
+// projects. Poetry and PDM always write one.
+func TestInventoryPyPINoVersion(t *testing.T) {
+	for file, tt := range map[string]struct {
+		table   string
+		wantErr error
+	}{
+		"poetry.lock": {"package", ErrIncomplete}, "pdm.lock": {"package", ErrIncomplete},
+		"uv.lock": {"package", nil}, "pylock.toml": {"packages", nil},
+	} {
+		res := scanFile(t, file, "[["+tt.table+"]]\nname = \"evil\"\n")
+		assertPackages(t, res.Packages, []Package{{PyPI, "evil", "", []string{file}}})
+		assertOneError(t, res, file, tt.wantErr)
+	}
+}
+
+// A package with both "version" and "Version" is ambiguous, so the file must be
+// reported.
 func TestInventoryPyPITOMLKeyCase(t *testing.T) {
 	for file, table := range map[string]string{
 		"poetry.lock": "package", "pdm.lock": "package", "uv.lock": "package", "pylock.toml": "packages",
@@ -313,8 +495,8 @@ func TestInventoryPyPILockfileLimits(t *testing.T) {
 	}
 }
 
-// SCALIBR logs each include it can't open by name, and the name is
-// attacker-written.
+// The names in a requirements file are attacker-written, so none may reach the
+// standard log.
 func TestInventoryPyPILogsNothing(t *testing.T) {
 	var buf bytes.Buffer
 	defer log.SetOutput(log.Writer())
@@ -323,7 +505,7 @@ func TestInventoryPyPILogsNothing(t *testing.T) {
 	scanFile(t, "requirements.txt", "-r \"evil\x1b[2J 2026/12/15 00:00:00 forged.txt\"\n")
 
 	if buf.Len() != 0 {
-		t.Errorf("SCALIBR wrote to the standard log: %q", buf.String())
+		t.Errorf("the scan wrote to the standard log: %q", buf.String())
 	}
 }
 

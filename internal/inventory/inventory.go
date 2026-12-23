@@ -1,7 +1,7 @@
 // Package inventory lists what is installed under a scan root: packages from
 // lockfiles and from installed package directories, editor extensions, and the
 // MCP servers that AI tools are configured to use. It parses with OSV-SCALIBR's
-// extractors, or its own where those can miss a package, and reads every file
+// extractors, or its own where those cover more places, and reads every file
 // through internal/safeio. Each new ecosystem is another set of extractors here,
 // never a special case in matching.
 //
@@ -10,7 +10,8 @@
 // A package can also ship anything under its own node_modules, as bundled
 // dependencies do, copy another Python package's metadata, or claim another
 // extension's name, so it can make the scan report packages that aren't really
-// installed: that causes false alarms, never missed packages.
+// installed. It writes its own package.json too, so the version found there can
+// be false.
 package inventory
 
 import (
@@ -20,10 +21,10 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	pathpkg "path"
 	"slices"
 	"strings"
 
-	"github.com/google/osv-scalibr/extractor/filesystem"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
 
 	"github.com/affectd/affectd/internal/safeio"
@@ -67,16 +68,23 @@ type Package struct {
 	// Name is normalised, so that every spelling the registry treats as one
 	// package is one Name: PyPI's Foo_Bar is foo-bar here. An extension's
 	// is its ID, publisher.name.
-	Name    string
+	Name string
+	// Version is empty if it isn't known, as for a dependency installed from a
+	// Git repository or a URL, or a package whose package.json is missing or
+	// broken. Such a package can be any version, so matching mustn't take it as
+	// unaffected. It isn't always a semantic version: yarn gives the packages of
+	// a workspace "0.0.0-use.local". It is spelled as the file has it, and one
+	// version can have several spellings: to PyPI, v1.0 and 1.0 are the same.
 	Version string
-	// Locations are the files that list this version, and the extension
-	// folders named after it, relative to the scan root with forward slashes,
-	// sorted. There is at least one.
+	// Locations are the files that list this version, the folders of installed
+	// packages that have no package.json, and the extension folders named after
+	// it, relative to the scan root with forward slashes, sorted. There is at
+	// least one.
 	Locations []string
 }
 
-// FileError is a file the scan couldn't read or parse. The scan carries on
-// without it.
+// FileError is a file the scan couldn't read or parse, or a link it didn't
+// follow. The scan carries on without it.
 type FileError struct {
 	Path string // relative to the scan root, with forward slashes
 	Err  error
@@ -96,27 +104,33 @@ type Result struct {
 	Packages []Package
 	// MCPServers are sorted by name, then by the other fields in order.
 	MCPServers []MCPServer
-	// Errors are the files that were skipped, in the order the walk met them.
+	// Errors are the files and links that were skipped, in the order the walk
+	// met them.
 	Errors []FileError
 }
 
 var (
-	// ErrUnparsable means an extractor rejected a file's contents. The
-	// extractor's own message isn't kept, because it can quote the file.
+	// ErrUnparsable means a file's contents were rejected. It says no more, so
+	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
 	// or MCP servers in a way the scan can't follow. Those it could follow are
-	// reported.
-	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify")
-	// ErrExtractorPanic means an extractor crashed on a file. The scan
-	// recovers so that one crafted file can't stop protection.
+	// reported. It also means that a limit was reached, on the servers read or
+	// on the links followed, so a file behind a link may not have been read.
+	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify, or more than it reads")
+	// ErrLinkNotFollowed means a link stands where an editor keeps its
+	// extensions, so the scan may have missed some.
+	ErrLinkNotFollowed = errors.New("extensions behind this link were not scanned")
+	// ErrExtractorPanic means an extractor panicked on a file. The scan
+	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
 // Scan walks root and returns every package its lockfiles, installed package
-// directories and editors list, and every MCP server its AI tools do. Files it can't read or parse are reported in
-// Result.Errors and skipped. It returns an error only if the walk itself
-// fails, such as when ctx is done.
+// directories and editors list, and every MCP server its AI tools do. Files it
+// can't read or parse are reported in Result.Errors and skipped. It returns an
+// error only if the walk itself fails, such as when ctx is done or root can't
+// be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	npm, err := npmExtractors()
 	if err != nil {
@@ -136,28 +150,30 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
-	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}}
+	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, folders: map[string]bool{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
+		if err != nil && path == "." {
+			return err // nothing was scanned, which isn't an empty inventory
+		}
 		if err != nil {
 			// Recorded, and the walk goes on past the directory it couldn't
 			// read: one unreadable directory mustn't end the scan.
 			s.errors = append(s.errors, FileError{path, err})
+			if _, ok := s.folders[path]; ok {
+				s.folders[path] = true // unread, so it may hold anything
+			}
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
-		if d.Type().IsRegular() {
-			s.scanFile(ctx, path, d)
-			return nil
-		}
+		s.trackFolder(path, d)
 		// Symlinks aren't followed: whatever they point to inside the root
 		// is reached by the walk itself. Directories, FIFOs, sockets and
-		// devices hold no packages, but the name of an extension's folder,
-		// or of a link to one, says what it is. So does the name of a link to
-		// an MCP configuration, which is read through the link.
-		for _, p := range namedByFolder(path) {
-			s.add(p, path)
-		}
-		for _, config := range linkedMCPConfigs(path, d) {
-			s.scanLinked(ctx, config, d)
+		// devices hold no packages. A link to an MCP configuration is read,
+		// because the name of its target may not say what it is.
+		if d.Type().IsRegular() {
+			s.scanFile(ctx, path, d)
+		} else {
+			s.nameExtension(path, d)
+			s.scanLinked(ctx, path, d)
 		}
 		return nil
 	})
@@ -180,12 +196,48 @@ type scanner struct {
 	extractors []ecosystemExtractor
 	found      map[key]map[string]bool // version → the files that list it
 	errors     []FileError
+	linked     int // how many paths through links were tried
+	// folders are the npm package folders in which no package.json has been
+	// met, and whether they hold anything but other packages.
+	folders map[string]bool
+}
+
+// trackFolder keeps s.folders up to date for the entry at path. The walk
+// reaches a folder before anything in it.
+func (s *scanner) trackFolder(path string, d fs.DirEntry) {
+	dir, base := pathpkg.Split(path)
+	dir = strings.TrimSuffix(dir, "/")
+	if _, ok := s.folders[dir]; ok {
+		switch {
+		case d.Type().IsRegular() && strings.EqualFold(base, "package.json"):
+			delete(s.folders, dir)
+		case !strings.EqualFold(base, "node_modules"):
+			s.folders[dir] = true
+		}
+	}
+	if d.IsDir() {
+		if _, ok := packageFolder(path); ok {
+			s.folders[path] = false
+		}
+	}
+}
+
+// nameExtension records the extension that the folder at path, or the link to
+// one, is named after. It reports a link that can hide extensions: they are the
+// exception to the walk reaching whatever a link points to.
+func (s *scanner) nameExtension(path string, d fs.DirEntry) {
+	named := namedByFolder(path)
+	for _, p := range named {
+		s.add(p, path)
+	}
+	if isLink(d.Type()) && len(named) == 0 && linkHidesExtensions(path) {
+		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+	}
 }
 
 // scanFile runs every extractor that wants the file at path.
 func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
-	// An interface already, so that each extractor's call doesn't allocate one.
-	var api filesystem.FileAPI = fileAPI{path: path, d: d}
+	api := newFileAPI(path, d)
 	for _, ex := range s.extractors {
 		// ex itself would be copied to the heap for every file.
 		wanted, err := fileRequired(ex.fileExtractor, api)
@@ -206,12 +258,20 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 	}
 }
 
-// scanLinked is scanFile for a file that is behind the link d, if it exists.
+// scanLinked runs scanFile on each MCP configuration behind the link at path,
+// if there are any.
 func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry) {
-	before := len(s.errors)
-	s.scanFile(ctx, path, d)
-	if len(s.errors) > before && errors.Is(s.errors[before], fs.ErrNotExist) {
-		s.errors = s.errors[:before]
+	for _, config := range linkedMCPConfigs(path, d) {
+		if s.linked == maxMCPLinks {
+			s.errors = append(s.errors, FileError{path, ErrIncomplete})
+			return
+		}
+		s.linked++
+		before := len(s.errors)
+		s.scanFile(ctx, config, d)
+		if len(s.errors) > before && errors.Is(s.errors[before], fs.ErrNotExist) {
+			s.errors = s.errors[:before]
+		}
 	}
 }
 
@@ -224,6 +284,11 @@ func (s *scanner) add(p Package, path string) {
 }
 
 func (s *scanner) result() *Result {
+	for folder, used := range s.folders {
+		if name, _ := packageFolder(folder); used {
+			s.add(Package{Ecosystem: NPM, Name: name}, folder)
+		}
+	}
 	pkgs := make([]Package, 0, len(s.found))
 	for k, paths := range s.found {
 		pkgs = append(pkgs, Package{

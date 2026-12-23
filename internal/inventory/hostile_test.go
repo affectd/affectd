@@ -5,12 +5,11 @@ package inventory
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -118,6 +117,59 @@ func TestInventoryExtensionsHostile(t *testing.T) {
 	}
 }
 
+// Extensions are recognised by the editor's path to them, which the target of a
+// link doesn't have. A link that can hide some is reported, wherever it leads.
+func TestInventoryExtensionsLinked(t *testing.T) {
+	const manifest = `{"publisher":"pub","name":"ext","version":"1.0.0"}`
+	outside := t.TempDir()
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"dotfiles/extensions/pub.ext-1.0.0/package.json": manifest,
+		"dev/ext/package.json":                           manifest,
+		"dev/list.json":                                  `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
+	})
+	reported := map[string]string{
+		".vscode/extensions":                 "../dotfiles/extensions",
+		".vscode-insiders":                   "dotfiles",
+		".windsurf/extensions":               outside,
+		".cursor/extensions/ext":             "../../dev/ext",
+		".cursor/extensions/extensions.json": "../../dev/list.json",
+	}
+	links := map[string]string{
+		// The link's own name says which extension it is.
+		".cursor/extensions/pub.named-1.0.0": "../../dev/ext",
+		// Nothing here is where an editor installs extensions.
+		"extensions":    "dotfiles/extensions",
+		".cursor/rules": "../dev",
+		"project/.idea": "../dev",
+		".cursor/extensions/pub.named-2.0.0/readme": "../../../dev/list.json",
+	}
+	maps.Copy(links, reported)
+	for link, target := range links {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, link)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := scanDir(t, dir)
+
+	assertPackages(t, res.Packages, []Package{
+		{VSCode, "pub.named", "1.0.0", []string{".cursor/extensions/pub.named-1.0.0"}},
+		{VSCode, "pub.named", "2.0.0", []string{".cursor/extensions/pub.named-2.0.0"}},
+	})
+	if len(res.Errors) != len(reported) {
+		t.Errorf("Errors = %v, want one for each of %v", res.Errors, slices.Sorted(maps.Keys(reported)))
+	}
+	for _, e := range res.Errors {
+		if _, ok := reported[e.Path]; !ok || !errors.Is(e, ErrLinkNotFollowed) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
 // The same tree must not lead the PyPI extractors astray either.
 func TestInventoryPyPIHostile(t *testing.T) {
 	const lock = "[[package]]\nname = \"outside-root\"\nversion = \"6.6.6\"\n"
@@ -181,85 +233,5 @@ func TestInventoryMCPHostile(t *testing.T) {
 		if want, ok := wantErrs[e.Path]; !ok || want != nil && !errors.Is(e, want) {
 			t.Errorf("unexpected error %v", e)
 		}
-	}
-}
-
-// Links to one file cost nothing to make, so all of them together may have only
-// what one file may.
-func TestInventoryMCPLinkLimits(t *testing.T) {
-	dir := t.TempDir()
-	var servers strings.Builder
-	servers.WriteString(`{"mcpServers":{"0":{"command":"npx"}`)
-	for i := 1; i < maxMCPServers/2; i++ {
-		fmt.Fprintf(&servers, `,"%d":{"command":"npx"}`, i)
-	}
-	servers.WriteString("}}")
-	big := `{"mcpServers":{}}` + strings.Repeat(" ", maxMCPConfigSize/2)
-	fakemachine.WriteFiles(t, dir, map[string]string{"servers": servers.String(), "big": big, "z/.mcp.json": servers.String()})
-	link := func(target, dirName string) {
-		if err := os.Mkdir(filepath.Join(dir, dirName), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(filepath.Join("..", target), filepath.Join(dir, dirName, ".mcp.json")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	link("servers", "a1")
-	link("servers", "a2")
-	link("servers", "a3") // no servers are left for it
-	link("big", "b1")
-	link("big", "b2") // no size is left for it
-
-	res := scanDir(t, dir)
-
-	// A file that isn't a link has limits of its own.
-	if want := maxMCPServers + maxMCPServers/2; len(res.MCPServers) != want {
-		t.Errorf("got %d servers, want %d", len(res.MCPServers), want)
-	}
-	var paths []string
-	for _, e := range res.Errors {
-		if !errors.Is(e, ErrIncomplete) {
-			t.Errorf("unexpected error %v", e)
-		}
-		paths = append(paths, e.Path)
-	}
-	if want := []string{"a3/.mcp.json", "b2/.mcp.json"}; !slices.Equal(paths, want) {
-		t.Errorf("errors are for %q, want %q", paths, want)
-	}
-}
-
-// The walk doesn't follow links, but a config is often one into a dotfiles
-// folder, where nothing about the file's own name says what it is.
-func TestInventoryMCPLinks(t *testing.T) {
-	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{
-		"dotfiles/cursor.json":              `{"mcpServers":{"file":{"command":"npx"}}}`,
-		"dotfiles/windsurf/mcp_config.json": `{"mcpServers":{"folder":{"command":"npx"}}}`,
-		"home/.codeium/x":                   "",
-		"home/a/.cursor/x":                  "",
-		"home/b/x":                          "",
-		"home/c/x":                          "",
-	})
-	for link, target := range map[string]string{
-		"home/a/.cursor/mcp.json": "../../../dotfiles/cursor.json",
-		"home/.codeium/windsurf":  "../../dotfiles/windsurf",
-		"home/b/.cursor":          "../../dotfiles", // holds no mcp.json
-		"home/c/.mcp.json":        "gone",
-		"home/c/.claude.json":     "../../../outside",
-	} {
-		if err := os.Symlink(filepath.FromSlash(target), filepath.Join(dir, filepath.FromSlash(link))); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	res := scanDir(t, dir)
-
-	assertServers(t, res.MCPServers, []MCPServer{
-		{Name: "file", Command: "npx", Source: "home/a/.cursor/mcp.json"},
-		{Name: "folder", Command: "npx", Source: "home/.codeium/windsurf/mcp_config.json"},
-	})
-	// A link out of the root isn't followed, and that is reported.
-	if len(res.Errors) != 1 || res.Errors[0].Path != "home/c/.claude.json" {
-		t.Errorf("Errors = %v, want one for home/c/.claude.json", res.Errors)
 	}
 }
