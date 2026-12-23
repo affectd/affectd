@@ -181,7 +181,7 @@ type mcpLinks struct {
 	targets []*mcpLinkTarget // at most maxMCPLinks
 }
 
-// mcpLinkTarget is a file and what may still be read of it through links.
+// mcpLinkTarget is a file and what may still be read of it. Links to it share that.
 type mcpLinkTarget struct {
 	info   fs.FileInfo
 	size   int64
@@ -219,23 +219,23 @@ func (m mcpConfig) FileRequired(api filesystem.FileAPI) bool {
 }
 
 func (m mcpConfig) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	size, limits := input.Info.Size(), fullMCPLimits
-	remaining := &limits
+	target := &mcpLinkTarget{size: maxMCPConfigSize, limits: fullMCPLimits}
 	if m.links != nil {
-		target := m.links.target(input.Info)
-		if size > target.size {
+		target = m.links.target(input.Info)
+		if input.Info.Size() > target.size {
 			return scalibrinv.Inventory{}, ErrIncomplete
 		}
-		target.size -= size
-		remaining = &target.limits
 	}
 	// At its full size from the start, so that a large file isn't copied each
-	// time the buffer grows.
-	buf := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
-	if _, err := buf.ReadFrom(input.Reader); err != nil {
+	// time the buffer grows. The file may have grown past the limit since it was
+	// opened, and then reading it fails.
+	buf := bytes.NewBuffer(make([]byte, 0, min(input.Info.Size(), maxMCPConfigSize)+bytes.MinRead))
+	n, err := buf.ReadFrom(input.Reader)
+	target.size -= n
+	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	servers, err := parseMCPConfig(ctx, buf.Bytes(), path.Base(input.Path), remaining)
+	servers, err := parseMCPConfig(ctx, buf.Bytes(), path.Base(input.Path), &target.limits)
 	for _, s := range servers {
 		s.Source = input.Path
 		m.found[s] = true
@@ -456,8 +456,9 @@ var (
 	// unclearDefault matches the start of a default value that holds a "{", so
 	// that the first "}" may not be its end.
 	unclearDefault = regexp.MustCompile(`\$\{\w+:-[^}]*\{`)
-	// urlInName matches a name that is a URL or may have one in it.
-	urlInName = regexp.MustCompile(`^\s*(?i:https?|wss?):|://`)
+	// urlInName matches a name that is a URL or may have one in it, once
+	// trimURL has been applied.
+	urlInName = regexp.MustCompile(`^(?i:https?|wss?):|://`)
 	// ignoredInURL removes what JavaScript's URL parser ignores anywhere.
 	ignoredInURL = strings.NewReplacer("\t", "", "\r", "", "\n", "")
 )
@@ -495,12 +496,19 @@ func mcpName(name string) string {
 	switch {
 	case len(name) > maxMCPValueSize:
 		return leftOut
-	case urlInName.MatchString(name):
+	case urlInName.MatchString(trimURL(name)):
 		return mcpAddresses(name)[0] // a name that matches isn't blank
 	default:
 		return name
 	}
 }
+
+// trimURL removes what JavaScript's URL parser ignores in a URL.
+func trimURL(s string) string {
+	return strings.TrimFunc(ignoredInURL.Replace(s), ignoredAroundURL)
+}
+
+func ignoredAroundURL(r rune) bool { return r <= ' ' }
 
 // mcpPrograms returns the program in a configuration's command, once for each
 // way to read it, or nothing if the command is blank. The command is normally
@@ -531,10 +539,9 @@ func mcpAddresses(url string) []string {
 	if len(url) > maxMCPValueSize {
 		return []string{leftOut}
 	}
-	space := func(r rune) bool { return r <= ' ' } // for JavaScript's URL parser
 	var addresses []string
-	for _, reading := range readings(strings.TrimFunc(ignoredInURL.Replace(url), space)) {
-		reading = strings.TrimFunc(reading, space) // a default may start with some too
+	for _, reading := range readings(trimURL(url)) {
+		reading = strings.TrimFunc(reading, ignoredAroundURL) // a default may start with some too
 		if reading == "" {
 			continue
 		}
