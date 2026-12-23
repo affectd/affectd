@@ -123,6 +123,9 @@ func TestNamedByFolder(t *testing.T) {
 		{"PUB.NAME-V1.2.3-Universal", names{{"pub.name", "V1.2.3"}}},
 		{"PUB.NAME-1.2.3.1A2B3C.VSCTMP", names{{"pub.name", "1.2.3"}}},
 		{"pub.na\nme-1.2.3", names{{"pub.na\nme", "1.2.3"}}},
+		// The rules for names and versions apply here too.
+		{"pub.name-1.2.3-a:b", names{{"pub.name", ""}}},
+		{"pub:x.name-1.2.3", nil},
 		{"pub.name", nil},
 		{"pub.name-1.2", nil},
 		{"name-1.2.3", nil},

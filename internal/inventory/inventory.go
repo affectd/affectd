@@ -113,9 +113,10 @@ var (
 	// ErrIncomplete means a file was read, but it lists or includes packages
 	// in a way the scan can't follow. Those it could follow are reported.
 	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
-	// ErrLinkNotFollowed means a link stands where an editor keeps its
-	// extensions, so the scan may have missed some.
-	ErrLinkNotFollowed = errors.New("extensions behind this link were not scanned")
+	// ErrLinkNotFollowed means a link has a name that the scan looks for, or
+	// stands where an editor keeps its extensions. Its target is scanned only
+	// if the walk finds it under such a name too.
+	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
@@ -153,13 +154,18 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
 		s.trackFolder(path, d)
-		// Symlinks aren't followed: whatever they point to inside the root
-		// is reached by the walk itself. Directories, FIFOs, sockets and
-		// devices hold no packages.
-		if d.Type().IsRegular() {
+		// Links aren't followed: whatever they point to inside the root is
+		// reached by the walk itself, though maybe under a name that no
+		// extractor wants. Directories, FIFOs, sockets and devices hold no
+		// packages, but the name of an extension's folder says what it is.
+		switch {
+		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
-		} else {
-			s.nameExtension(path, d)
+		case isLink(d.Type()):
+			s.nameExtension(path)
+			s.skipLink(path, d)
+		default:
+			s.nameExtension(path)
 		}
 		return nil
 	})
@@ -207,17 +213,35 @@ func (s *scanner) trackFolder(path string, d fs.DirEntry) {
 	}
 }
 
-// nameExtension records the extension that the folder at path, or the link to
-// one, is named after. It reports a link that can hide extensions: they are the
-// exception to the walk reaching whatever a link points to.
-func (s *scanner) nameExtension(path string, d fs.DirEntry) {
-	named := namedByFolder(path)
-	for _, p := range named {
+// nameExtension records the extension that the folder at path, or a link to
+// one, is named after.
+func (s *scanner) nameExtension(path string) {
+	for _, p := range namedByFolder(path) {
 		s.add(p, path)
 	}
-	// Go calls a Windows junction irregular, not a symlink.
-	isLink := d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
-	if isLink && len(named) == 0 && linkHidesExtensions(path) {
+}
+
+// isLink reports whether a directory entry of this type is a link. Go calls a
+// Windows junction irregular, not a symlink.
+func isLink(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
+}
+
+// skipLink reports the link at path if an extractor wants a file of that name or
+// the link can hide extensions, and the package that the path itself names.
+func (s *scanner) skipLink(path string, d fs.DirEntry) {
+	api := newFileAPI(path, d)
+	hides := linkHidesExtensions(path)
+	for _, ex := range s.extractors {
+		if wanted, err := fileRequired(ex, api); !wanted && err == nil {
+			continue
+		}
+		hides = true
+		for _, p := range ex.namedBy(path) {
+			s.add(p, path)
+		}
+	}
+	if hides {
 		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
 	}
 }
