@@ -37,12 +37,18 @@ func TestCheckTOML(t *testing.T) {
 		{"dotted key in another case", "a . Version = '1'\n", false},
 		{"inline table key in another case", "package = [{name = 'a', Version = '1'}]\n", false},
 		{"table in another case", "[[Package]]\n", false},
+		// A byte-order mark isn't part of the first key.
+		{"byte-order mark", "\ufeffpackage = []\n", true},
+		{"key in another case after a byte-order mark", "\ufeffPackage = []\n", false},
+		{"key in another case after a UTF-16 mark", "\xff\xfePackage = []\n", false},
+		{"key in another case after the other UTF-16 mark", "\xfe\xffPackage = []\n", false},
+		{"directory in another case", "[[packages]]\nDirectory = {path = '.'}\n", false},
 		// Case folding makes the long s an s.
 		{"key with a letter that folds", "\"ver\u017fion\" = '1'\n", false},
 		{"key that only contains one", "Versions = 1\nfile-Name = 2\n", true},
 		{"escaped key", `"\u0056ersion" = '1'` + "\n", false},
 		{"other case in a value", "a = 'Version = 1'\n", true},
-		// SCALIBR parses such a line on its own.
+		// Such a line looks like a package's name.
 		{"name line in a string", "a = '''\n\tname = {a.a.a = 1}\n'''\n", false},
 		{"name line at the end of a string", "a = \"\"\"\nx\nname = \"\"\"\n", false},
 		{"name line that opens a string", "name = '''\na'''\n", true},
@@ -54,9 +60,8 @@ func TestCheckTOML(t *testing.T) {
 	}
 }
 
-// The parser's memory grows with the length of each key's full path, so a
-// small file can be costly. Files packed that way are refused, and real
-// lockfiles of any size the limit allows are not.
+// Files estimated to take too much memory are refused, and real lockfiles of any
+// size that the limit allows are not.
 func TestCheckTOMLCost(t *testing.T) {
 	keys := func(n int) string {
 		var b strings.Builder
@@ -84,7 +89,7 @@ wheels = [
 		{"long header after a byte-order mark", "\ufeff[" + strings.Repeat("a", 50_000) + "]\n" + keys(2_000), false},
 		{"long inline table key", strings.Repeat("a", 50_000) + " = {" + strings.ReplaceAll(keys(2_000), "\n", ",") + "}\n", false},
 		{"long header, then a short one", "[" + strings.Repeat("a", 50_000) + "]\n[b]\n" + keys(2_000), true},
-		// The parser keeps an escaped copy, twice as long.
+		// Quoted names count double.
 		{"quoted keys", "['" + strings.Repeat(`"`, 20_000) + "']\n" + keys(2_000), false},
 		{"one-key tables", "a = [" + strings.Repeat("{a=1},", 400_000) + "]\n", false},
 		{"numbers", "a = [" + strings.Repeat("1,", 2_000_000) + "]\n", false},

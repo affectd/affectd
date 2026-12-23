@@ -54,7 +54,9 @@ type Package struct {
 	Ecosystem Ecosystem
 	// Name is normalised, so that every spelling the registry treats as one
 	// package is one Name: PyPI's Foo_Bar is foo-bar here.
-	Name    string
+	Name string
+	// Version is spelled as the file has it. One version can have several
+	// spellings: to PyPI, v1.0 and 1.0 are the same.
 	Version string
 	// Locations are the files that list this version, relative to the scan
 	// root with forward slashes, sorted. There is at least one.

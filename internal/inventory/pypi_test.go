@@ -106,6 +106,17 @@ func TestInstalledDist(t *testing.T) {
 		{"METADATA", false, "", ""},
 		{"foo-1.0-py3-none-any.whl", false, "", ""},
 		{"foo-1.0-py3.12.egg", false, "", ""},
+		// pip installs a wheel that keeps the hyphens of its name.
+		{"foo-bar-1.0.dist-info/METADATA", true, "foo-bar", "1.0"},
+		{"foo-bar-1.0-py3.12.egg-info", true, "foo-bar", "1.0"},
+		{"foo-v1.0.dist-info/METADATA", true, "foo", "v1.0"},
+		{"foo-1.0-1.dist-info/METADATA", true, "foo", "1.0-1"},
+		{"src/foo-bar.egg-info/PKG-INFO", true, "foo-bar", ""},
+		// On a case-insensitive disk Python finds these too.
+		{"foo-1.0.DIST-INFO/METADATA", true, "foo", "1.0"},
+		{"foo-1.0.dist-info/metadata", true, "foo", "1.0"},
+		{"foo-1.0.Egg-Info/pkg-info", true, "foo", "1.0"},
+		{"foo-1.0-py3.12.EGG/egg-info/PKG-INFO", true, "foo", "1.0"},
 	}
 	for _, tt := range tests {
 		name, version, ok := installedDist(tt.path)
@@ -139,6 +150,8 @@ func TestInventoryInstalledMetadata(t *testing.T) {
 		{"too large", strings.Repeat("x", maxMetadataSize+1), []Package{fromDir}, safeio.ErrTooLarge},
 		// Python ends a line at a lone "\r".
 		{"carriage return", "Name: foo-bar\nSummary: x\rVersion: 2.0\nVersion: 1.0\n",
+			[]Package{fromDir, {PyPI, "foo-bar", "2.0", []string{file}}}, nil},
+		{"Windows line ends", "Name: foo-bar\r\nVersion: 2.0\r\n\r\ntext\r\n",
 			[]Package{fromDir, {PyPI, "foo-bar", "2.0", []string{file}}}, nil},
 	}
 	for _, tt := range tests {
@@ -187,6 +200,14 @@ func TestInventoryPipfileLock(t *testing.T) {
 		{"package isn't an object", `{"default":{"six":{"version":"==1.16.0"},"a":"==1"}}`, six, ErrIncomplete},
 		{"category isn't an object", `{"default":{"six":{"version":"==1.16.0"}},"docs":[]}`, six, ErrIncomplete},
 		{"not JSON", "default", nil, ErrUnparsable},
+		// Pipenv writes the name and version into one requirement line.
+		{"marker in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1;python_version>'3'"}}}`, six, ErrIncomplete},
+		{"brackets in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"(==1)"}}}`, six, ErrIncomplete},
+		{"second line in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1\nb==2"}}}`, six, ErrIncomplete},
+		{"version in the name", `{"default":{"six":{"version":"==1.16.0"},"a==2 #":{"version":"==1"}}}`, six, ErrIncomplete},
+		{"extra in the name", `{"default":{"six":{"version":"==1.16.0"},"a[b]":{"version":"==1"}}}`, six, ErrIncomplete},
+		{"archive with a version", `{"default":{"six":{"version":"==1.16.0","file":"https://example.com/a-1-py3-none-any.whl"}}}`, six, ErrIncomplete},
+		{"archive", `{"default":{"six":{"version":"==1.16.0"},"a":{"file":"https://example.com/a-1-py3-none-any.whl"}}}`, six, ErrIncomplete},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -246,6 +267,29 @@ func TestInventoryRequirements(t *testing.T) {
 		{"UTF-7", "# coding: utf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
 		{"UTF-32", "\xff\xfe\x00\x00s\x00\x00\x00", nil, ErrUnparsable},
 		{"Latin-1", "# coding: latin-1\n# caf\xe9\x85six==1.16.0\n", six, nil},
+		{"UTF-7 after a vertical tab", "# coding:\vutf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
+		{"UTF-16 with two byte-order marks", "\xff\xfe" + utf16File(binary.LittleEndian), six, nil},
+		{"a comment doesn't continue", "six==1.16.0\\\n# a comment \\\na==1\n",
+			[]Package{{PyPI, "a", "1", []string{file}}, six[0]}, nil},
+		// pip splits options as a shell does.
+		{"quotes in an option", "-\"r\" base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"quoted option", "--pre '-r' base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"escape in an option", "-\\r base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"text after a quoted file", "-r \"requirements.txt\".in\nsix==1.16.0\n", six, ErrIncomplete},
+		{"short option with =", "-r =requirements/base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"file with a wide space", "-r requirements.txt\u2003x\nsix==1.16.0\n", six, ErrIncomplete},
+		{"include in brackets", "(-r notes ==1\nsix==1.16.0\n", six, ErrIncomplete},
+		{"include after an extra", "[x]-r notes==1\nsix==1.16.0\n", six, ErrIncomplete},
+		{"URL", "six==1.16.0\nhttps://example.com/a-1-py3-none-any.whl\n", six, ErrIncomplete},
+		{"named URL", "six==1.16.0\na @ https://example.com/a-1-py3-none-any.whl\n", six, ErrIncomplete},
+		{"path", "six==1.16.0\n./a-1-py3-none-any.whl\n", six, ErrIncomplete},
+		{"archive", "six==1.16.0\na-1.tar.gz\n", six, ErrIncomplete},
+		// The user's own project.
+		{"editable", "-e .\n-e \".[dev]\"\nsix==1.16.0\n", six, nil},
+		// The constraints file can hold the version of what isn't pinned here.
+		{"constraints on an unpinned package", "a\n-c constraints.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"long option for constraints", "a\n--constraint=constraints.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"constraints that the walk reads", "a\n-c dev-requirements.txt\nsix==1.16.0\n", six, nil},
 	}
 	// pip ends a line at each of these.
 	for _, newline := range []string{"\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029"} {
@@ -262,8 +306,7 @@ func TestInventoryRequirements(t *testing.T) {
 	}
 }
 
-// Every TOML lockfile goes through checkTOML. Without it, the parser runs out
-// of stack on these, which ends the test process.
+// Every TOML lockfile goes through checkTOML, which refuses deep nesting.
 func TestInventoryPyPINestedTOML(t *testing.T) {
 	nested := "a = " + strings.Repeat("[", maxTOMLLockSize/2)
 	for _, file := range []string{"poetry.lock", "pdm.lock", "uv.lock", "pylock.toml"} {
@@ -275,8 +318,44 @@ func TestInventoryPyPINestedTOML(t *testing.T) {
 	}
 }
 
-// The parser takes "Version" for "version", and picks one at random when a
-// package has both, so a file that has either must be reported.
+// Only an option line includes a file, and the packages in an included file
+// never get this file's versions.
+func TestInventoryRequirementsIncludeOnlyInOptions(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"requirements.txt": "six==1.16.0\na>1,==2\n(-r notes ==6.6.6\n[x]-r notes==6.6.6\n",
+		"notes ==6.6.6":    "victim==0.1\nother>=3\n",
+		"notes==6.6.6":     "victim==0.1\nother>=3\n",
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}})
+	assertOneError(t, res, "requirements.txt", ErrIncomplete)
+}
+
+// On a disk that ignores case, pip opens it as requirements.txt.
+func TestInventoryRequirementsNameCase(t *testing.T) {
+	res := scanFile(t, "Requirements.txt", "six==1.16.0\n")
+	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"Requirements.txt"}}})
+}
+
+// PEP 751 lets a package leave its version out. uv.lock does so only for the
+// user's own projects.
+func TestInventoryPyPINoVersion(t *testing.T) {
+	for file, tt := range map[string]struct {
+		table   string
+		wantErr error
+	}{
+		"poetry.lock": {"package", ErrIncomplete}, "pdm.lock": {"package", ErrIncomplete},
+		"uv.lock": {"package", nil}, "pylock.toml": {"packages", ErrIncomplete},
+	} {
+		res := scanFile(t, file, "[["+tt.table+"]]\nname = \"evil\"\n")
+		assertPackages(t, res.Packages, []Package{{PyPI, "evil", "", []string{file}}})
+		assertOneError(t, res, file, tt.wantErr)
+	}
+}
+
+// A package with both "version" and "Version" is ambiguous, so the file must be
+// reported.
 func TestInventoryPyPITOMLKeyCase(t *testing.T) {
 	for file, table := range map[string]string{
 		"poetry.lock": "package", "pdm.lock": "package", "uv.lock": "package", "pylock.toml": "packages",
@@ -313,8 +392,8 @@ func TestInventoryPyPILockfileLimits(t *testing.T) {
 	}
 }
 
-// SCALIBR logs each include it can't open by name, and the name is
-// attacker-written.
+// The names in a requirements file are attacker-written, so none may reach the
+// standard log.
 func TestInventoryPyPILogsNothing(t *testing.T) {
 	var buf bytes.Buffer
 	defer log.SetOutput(log.Writer())
@@ -323,7 +402,7 @@ func TestInventoryPyPILogsNothing(t *testing.T) {
 	scanFile(t, "requirements.txt", "-r \"evil\x1b[2J 2026/12/15 00:00:00 forged.txt\"\n")
 
 	if buf.Len() != 0 {
-		t.Errorf("SCALIBR wrote to the standard log: %q", buf.String())
+		t.Errorf("the scan wrote to the standard log: %q", buf.String())
 	}
 }
 

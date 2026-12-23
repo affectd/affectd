@@ -145,8 +145,7 @@ func FuzzExtractPyPI(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	// None of these extractors is known to panic, so ErrExtractorPanic is a
-	// finding here, even though a scan survives it.
+	// ErrExtractorPanic is a finding here, even though a scan survives it.
 	allowed := map[string]bool{}
 	for _, ex := range exs {
 		allowed[ex.Name()+": "+ErrUnparsable.Error()] = true
@@ -185,10 +184,9 @@ func assertInstalledX(t *testing.T, pkgs []Package) {
 	}
 }
 
-// FuzzCheckTOML looks for a valid file that checkTOML reads differently from
-// the parser, such as by missing the end of a string. Whatever came before,
-// both must then see the nested value appended here, and checkTOML must
-// refuse it.
+// FuzzCheckTOML looks for a valid file that checkTOML misreads, such as by
+// missing the end of a string. Whatever came before, it must refuse the nested
+// value appended here.
 func FuzzCheckTOML(f *testing.F) {
 	for _, file := range pypiFuzzFiles[:4] {
 		f.Add(readSeed(f, file.seed))
@@ -207,7 +205,7 @@ func FuzzCheckTOML(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if checkTOML(data) != nil {
-			return // possibly too deep to parse without ending the process
+			return // refused, so it is never parsed
 		}
 		if _, err := parser.Extract(t.Context(), &filesystem.ScanInput{Path: "poetry.lock", Reader: bytes.NewReader(data)}); err != nil {
 			return

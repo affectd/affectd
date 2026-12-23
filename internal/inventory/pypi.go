@@ -31,10 +31,9 @@ import (
 	scalibrinv "github.com/google/osv-scalibr/inventory"
 )
 
-// The limits keep the worst case of one crafted file to a few seconds of CPU
-// and 128 MB of memory. Unlike npm's, these extractors take time in
-// proportion to the file's size, given what is done to their input first. The worst cases were measured on generated files packed with the
-// smallest possible entries.
+// The limits keep what one file can take to a few seconds of CPU and about
+// 175 MB of memory, measured on generated files packed with the smallest
+// possible entries.
 const (
 	// maxTOMLLockSize applies to poetry.lock, pdm.lock, uv.lock and
 	// pylock.toml, and holds a few thousand packages with their hashes.
@@ -74,15 +73,12 @@ func pypiExtractors() ([]ecosystemExtractor, error) {
 	}
 
 	exs := []ecosystemExtractor{
-		{fileExtractor: tomlLockfile{poetry, poetry}, maxSize: maxTOMLLockSize},
-		{fileExtractor: tomlLockfile{pdm, pdm}, maxSize: maxTOMLLockSize},
-		// SCALIBR's uv extractor compares every package with every optional
-		// dependency and can keep a string for each pair: 128 KiB takes
-		// 300 MB. Poetry's reads the same fields without doing that. It
-		// also reports the project itself, which uv's leaves out only when
-		// the project isn't installed.
-		{fileExtractor: tomlLockfile{uv, poetry}, maxSize: maxTOMLLockSize},
-		{fileExtractor: tomlLockfile{pep751, pep751}, maxSize: maxTOMLLockSize},
+		{fileExtractor: tomlLockfile{poetry, poetry, false}, maxSize: maxTOMLLockSize},
+		{fileExtractor: tomlLockfile{pdm, pdm, false}, maxSize: maxTOMLLockSize},
+		// uv.lock has the fields that Poetry's extractor reads, and that one
+		// also reports the project itself.
+		{fileExtractor: tomlLockfile{uv, poetry, true}, maxSize: maxTOMLLockSize},
+		{fileExtractor: tomlLockfile{pep751, pep751, false}, maxSize: maxTOMLLockSize},
 		{fileExtractor: pipfileLock{}, maxSize: maxPipfileLockSize},
 		{fileExtractor: requirementsFile{reqs}, maxSize: maxRequirementsSize},
 		{fileExtractor: installedMetadata{metadata}, maxSize: maxMetadataSize},
@@ -96,10 +92,13 @@ func pypiExtractors() ([]ecosystemExtractor, error) {
 }
 
 // tomlLockfile reads a project's TOML lockfile with a SCALIBR extractor, if
-// checkTOML finds it safe to parse.
+// checkTOML accepts it.
 type tomlLockfile struct {
 	fileExtractor // names the format and chooses its files
 	parser        fileExtractor
+	// versionless is whether the user's own projects have no version in this
+	// format when they compute it, so that a missing one is no gap.
+	versionless bool
 }
 
 // FileRequired skips a lockfile inside an installed package: it lists what
@@ -116,7 +115,17 @@ func (l tomlLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) 
 	if err := checkTOML(b); err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	return l.parser.Extract(ctx, withContents(input, b))
+	inv, err := l.parser.Extract(ctx, withContents(input, b))
+	if err != nil {
+		return inv, err
+	}
+	// PEP 751 lets a package leave its version out, and installers then take
+	// it from the name of the archive.
+	unversioned := func(p *extractor.Package) bool { return p.Version == "" }
+	if !l.versionless && slices.ContainsFunc(inv.Packages, unversioned) {
+		return inv, ErrIncomplete
+	}
+	return inv, nil
 }
 
 // withContents returns input with b in place of the file's contents.
@@ -151,11 +160,17 @@ func exactVersion(spec string) string {
 	return ""
 }
 
-// pipfileLock reads Pipenv's Pipfile.lock. It doesn't use SCALIBR's extractor,
-// which misses packages without an error: it reads only the default and
-// develop categories, though a Pipfile can define others, and it takes
-// "Version" for "version", which Pipenv doesn't. It also searches the file
-// from the start for each package, so 256 KiB takes six seconds.
+var (
+	// pipfileName and pipfileSpec match what Pipenv writes. It joins the two
+	// into one requirement line, so with other characters either could change
+	// what the other means.
+	pipfileName = regexp.MustCompile(`^[\w.-]+$`)
+	pipfileSpec = regexp.MustCompile(`^[\w.!+*,<=>~ -]*$`)
+)
+
+// pipfileLock reads Pipenv's Pipfile.lock. It covers every category, because a
+// Pipfile can define others beside default and develop, and takes keys only as
+// Pipenv spells them.
 type pipfileLock struct{}
 
 func (pipfileLock) Name() string { return "affectd/pipfile-lock" }
@@ -183,32 +198,53 @@ func (pipfileLock) Extract(_ context.Context, input *filesystem.ScanInput) (scal
 			continue
 		}
 		for name, entry := range entries {
-			// A package installed from a path or a repository has no version.
-			var fields map[string]json.RawMessage
-			var spec string
-			if json.Unmarshal(entry, &fields) != nil ||
-				fields["version"] != nil && json.Unmarshal(fields["version"], &spec) != nil {
+			version, ok := pipfileVersion(name, entry)
+			if !ok {
 				err = ErrIncomplete
-				continue
 			}
-			version := exactVersion(spec)
 			if version != "" {
 				inv.Packages = append(inv.Packages, &extractor.Package{Name: name, Version: version})
-			} else if spec != "" {
-				err = ErrIncomplete
 			}
 		}
 	}
 	return inv, err
 }
 
+// pipfileVersion returns the version that a package's entry pins, and whether
+// the entry could be followed. A package installed from a source directory or a
+// repository has no version. One installed from an archive does, but only the
+// archive's name says it.
+func pipfileVersion(name string, entry json.RawMessage) (version string, ok bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(entry, &fields) != nil {
+		return "", false
+	}
+	archive := fields["file"] != nil
+	if fields["version"] == nil {
+		return "", !archive
+	}
+	var spec string
+	if json.Unmarshal(fields["version"], &spec) != nil || !pipfileName.MatchString(name) || !pipfileSpec.MatchString(spec) {
+		return "", false
+	}
+	version = exactVersion(spec)
+	return version, !archive && (version != "" || spec == "")
+}
+
 var dropBrackets = strings.NewReplacer("(", " ", ")", " ")
+
+var (
+	// namedRequirement matches a package's name, its extras and the start of
+	// its constraints. A URL, a path and "name @ URL" don't match.
+	namedRequirement = regexp.MustCompile(`^[A-Za-z0-9][\w.-]*\s*(?:\[[^\[\]]*\]\s*)?(?:[<=>!~,]|$)`)
+	// archiveName matches a file that pip installs if it exists.
+	archiveName = regexp.MustCompile(`(?i)\.(?:whl|zip|tar|tar\.\w+|tgz|tbz|txz|tlz)$`)
+)
 
 // requirementsFile reads the exact pins of a requirements file. A package
 // that isn't pinned is left out, because the file doesn't say which version is
-// installed. SCALIBR's extractor reports it under the lowest version allowed,
-// and drops without an error what it can't parse, so it is given only the
-// pins, and each must come back as a package.
+// installed. SCALIBR's extractor is given only the pins, one on each line, and
+// each must come back as a package. Includes are never passed on to it.
 type requirementsFile struct {
 	parser fileExtractor
 }
@@ -222,8 +258,11 @@ func (requirementsFile) FileRequired(api filesystem.FileAPI) bool {
 }
 
 func isRequirements(p string) bool {
-	return path.Ext(p) == ".txt" && !insideInstalled(p) &&
-		(strings.Contains(path.Base(p), "requirements") || path.Base(path.Dir(p)) == "requirements")
+	// On a disk that ignores case, pip opens Requirements.txt when it is asked
+	// for requirements.txt.
+	lower := strings.ToLower(p)
+	return path.Ext(lower) == ".txt" && !insideInstalled(p) &&
+		(strings.Contains(path.Base(lower), "requirements") || path.Base(path.Dir(lower)) == "requirements")
 }
 
 func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
@@ -236,24 +275,33 @@ func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInp
 		return scalibrinv.Inventory{}, err
 	}
 	var (
-		pins     bytes.Buffer // one requirement on each line
-		versions []string     // the version each pins
-		missed   bool
+		pins        bytes.Buffer // one requirement on each line
+		versions    []string     // the version each pins
+		missed      bool         // whether packages are listed that can't be followed
+		unpinned    bool
+		constrained bool // whether an unread file can pin what isn't pinned here
 	)
 	for line := range requirementLines(text) {
 		if strings.HasPrefix(line, "-") {
-			missed = missed || includesUnread(input.Path, line)
+			included, constraints := unreadFiles(input.Path, line)
+			missed = missed || included
+			constrained = constrained || constraints
 			continue
 		}
+		line = strings.Map(plainSpace, line)
 		// pip reads options from the first word that starts with "-", and
 		// an environment marker after ";". Brackets around the constraints
-		// are allowed, but SCALIBR doesn't know them.
+		// are allowed and mean nothing.
 		line, _, _ = strings.Cut(line, " -")
 		line, _, _ = strings.Cut(line, ";")
-		line = dropBrackets.Replace(line)
-		if version := exactVersion(line); version != "" {
+		line = strings.TrimSpace(dropBrackets.Replace(line))
+		if !namedRequirement.MatchString(line) || archiveName.MatchString(line) {
+			missed = true
+		} else if version := exactVersion(line); version != "" {
 			pins.WriteString(line + "\n")
 			versions = append(versions, version)
+		} else {
+			unpinned = true
 		}
 	}
 
@@ -262,10 +310,10 @@ func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInp
 		return scalibrinv.Inventory{}, err
 	}
 	for _, p := range inv.Packages {
-		// SCALIBR gives no version for "==1.0,<2".
+		// The exact version, also when other constraints stand beside it.
 		p.Version = versions[p.Location.Descriptor.File.LineNumber-1]
 	}
-	if missed || len(inv.Packages) < len(versions) {
+	if missed || unpinned && constrained || len(inv.Packages) < len(versions) {
 		err = ErrIncomplete
 	}
 	return inv, err
@@ -273,17 +321,17 @@ func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInp
 
 var (
 	// requirementsCoding matches the comment that sets a file's encoding.
-	requirementsCoding = regexp.MustCompile(`^#.*?coding[:=]\s*([-\w.]+)`)
+	// Python's \s includes "\v", unlike Go's.
+	requirementsCoding = regexp.MustCompile(`^#.*?coding[:=][\s\v]*([-\w.]+)`)
 	// asciiCompatible matches encodings in which ASCII text means itself.
 	asciiCompatible = regexp.MustCompile(`(?i)^(utf[-_]?8([-_]sig)?|(us[-_])?ascii|latin[-_]?1|iso[-_]8859[-_]\d+|(cp|windows[-_])125\d)$`)
 	errEncoding     = errors.New("unsupported encoding")
 )
 
 // decodeRequirements returns the text of a requirements file as pip reads it,
-// with "\n" for every line break and a space for other white space. Windows
-// PowerShell writes UTF-16, so "pip freeze > requirements.txt" makes such a
-// file there. An encoding that hides text from a reader who expects ASCII,
-// such as UTF-7, is refused.
+// with "\n" for every line break. Windows PowerShell writes UTF-16, so
+// "pip freeze > requirements.txt" makes such a file there. An encoding that
+// hides text from a reader who expects ASCII, such as UTF-7, is refused.
 func decodeRequirements(b []byte) (string, error) {
 	var text string
 	switch {
@@ -317,20 +365,27 @@ func decodeRequirements(b []byte) (string, error) {
 	if strings.Contains(text, "\x00") {
 		return "", errEncoding
 	}
+	// Python drops a second mark from UTF-16.
 	text = strings.TrimLeft(text, "\ufeff")
-	return strings.Map(plainSpace, strings.ReplaceAll(text, "\r\n", "\n")), nil
+	return strings.Map(plainNewline, strings.ReplaceAll(text, "\r\n", "\n")), nil
 }
 
-// plainSpace maps what ends a line for Python's str.splitlines to "\n", and
-// what else it counts as white space to " ".
-func plainSpace(r rune) rune {
+// plainNewline maps what ends a line for Python's str.splitlines to "\n".
+func plainNewline(r rune) rune {
 	switch r {
-	case '\n', '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
+	case '\r', '\v', '\f', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
 		return '\n'
-	case '\x1f':
-		return ' '
 	}
-	if unicode.IsSpace(r) {
+	return r
+}
+
+// isPythonSpace reports whether r, which isn't a line break, is white space to
+// Python.
+func isPythonSpace(r rune) bool { return r == '\x1f' || unicode.IsSpace(r) }
+
+// plainSpace maps white space to " ".
+func plainSpace(r rune) rune {
+	if isPythonSpace(r) {
 		return ' '
 	}
 	return r
@@ -346,7 +401,9 @@ func decodeUTF16(b []byte, order binary.ByteOrder) string {
 	return string(utf16.Decode(units))
 }
 
-var requirementsComment = regexp.MustCompile(`(^|\s+)#.*$`)
+// requirementsComment matches a comment and what isPythonSpace holds for
+// before it.
+var requirementsComment = regexp.MustCompile(`(^|[\s\x1f\p{Zs}]+)#.*$`)
 
 // requirementLines yields the lines of a requirements file as pip sees them:
 // a line that ends in "\" is joined to the next one, then comments go.
@@ -354,7 +411,7 @@ func requirementLines(text string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		var joined strings.Builder
 		for line := range strings.SplitSeq(text+"\n", "\n") {
-			comment := strings.HasPrefix(strings.TrimSpace(line), "#")
+			comment := strings.HasPrefix(strings.TrimLeftFunc(line, isPythonSpace), "#")
 			if strings.HasSuffix(line, `\`) && !comment {
 				joined.WriteString(strings.Trim(line, `\`))
 				continue
@@ -363,7 +420,7 @@ func requirementLines(text string) iter.Seq[string] {
 				line = " " + line // so that it is one after joining, too
 			}
 			joined.WriteString(line)
-			line = strings.TrimSpace(requirementsComment.ReplaceAllString(joined.String(), ""))
+			line = strings.TrimFunc(requirementsComment.ReplaceAllString(joined.String(), ""), isPythonSpace)
 			joined.Reset()
 			if line != "" && !yield(line) {
 				return
@@ -372,29 +429,42 @@ func requirementLines(text string) iter.Seq[string] {
 	}
 }
 
-// requirementsInclude matches an option that includes another requirements
-// file, in the spellings that pip's option parser takes, and captures the
-// file. A constraints file ("-c") installs nothing, so it isn't one.
-var requirementsInclude = regexp.MustCompile(`(?:^|\s)(?:-r|--requirem\w*)[\s=]*("[^"]*"|'[^']*'|\S+)`)
+// requirementsOption matches an option that names another requirements file, in
+// the spellings that pip's option parser takes, and captures the option if it
+// is an include and not a constraints file, and then the file.
+var requirementsOption = regexp.MustCompile(`(?:^|\s)(?:(-r\s*|--requirem\w*(?:=|\s+))|-c\s*|--cons\w*(?:=|\s+))(\S*)`)
 
-// includesUnread reports whether the options in line, from the requirements
-// file at the path from, include a file that the scan doesn't read. The walk
-// reads those with a usual name itself, so they aren't followed from here:
-// that would let a crafted tree of n files cost n² reads.
-func includesUnread(from, line string) bool {
-	for _, m := range requirementsInclude.FindAllStringSubmatch(line, -1) {
-		name := strings.Trim(m[1], `"'`)
-		// Beyond a plain relative path there are URLs, drive letters,
-		// variables, and quotes and escapes in the middle.
-		if path.IsAbs(name) || strings.ContainsAny(name, `:$\"'`) {
-			return true
+// unreadFiles reports whether the options in line, from the requirements file
+// at the path from, include a file that the scan doesn't read, and whether
+// they name such a file for constraints, which installs nothing but can say
+// which versions are. The walk reads those with a usual name itself, so they
+// aren't followed from here: that would let a crafted tree of n files cost n²
+// reads.
+func unreadFiles(from, line string) (included, constraints bool) {
+	// pip splits the options as a shell does, so quotes and escapes can hide
+	// one, and only plain white space separates them. Without them every
+	// option is in plain sight, but where a file's name ends isn't, so none is
+	// taken for one that the walk reads.
+	plain := strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`"'\`, r) || isPythonSpace(r) && r != ' ' && r != '\t' {
+			return -1
 		}
-		name = path.Join(path.Dir(from), name)
-		if !fs.ValidPath(name) || !isRequirements(name) {
-			return true
+		return r
+	}, line)
+	for _, m := range requirementsOption.FindAllStringSubmatch(plain, -1) {
+		name := path.Join(path.Dir(from), m[2])
+		// Beyond a plain relative path there are URLs, drive letters and
+		// variables.
+		if plain == line && !path.IsAbs(m[2]) && !strings.ContainsAny(m[2], ":$") && fs.ValidPath(name) && isRequirements(name) {
+			continue
+		}
+		if m[1] != "" {
+			included = true
+		} else {
+			constraints = true
 		}
 	}
-	return false
+	return included, constraints
 }
 
 // installedMetadata reads the metadata of an installed package with SCALIBR's
@@ -405,8 +475,8 @@ type installedMetadata struct {
 
 func (installedMetadata) Name() string { return "affectd/pypi-installed-metadata" }
 
-// FileRequired doesn't ask SCALIBR's extractor, which also reads wheels and
-// skips oversized metadata without an error.
+// FileRequired accepts metadata of any size, so that extract reports what is
+// too large, and leaves out wheels, which are downloads.
 func (installedMetadata) FileRequired(api filesystem.FileAPI) bool {
 	_, _, ok := installedDist(api.Path())
 	return ok
@@ -422,8 +492,8 @@ func (m installedMetadata) Extract(ctx context.Context, input *filesystem.ScanIn
 	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	// Python also ends a header at a lone "\r", so one could hide a header
-	// from a parser that doesn't. Most files have none, and needn't be copied.
+	// Python also ends a header at a lone "\r". Most files have none, and
+	// needn't be copied.
 	if bytes.IndexByte(b, '\r') >= 0 {
 		b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 		b = bytes.ReplaceAll(b, []byte("\r"), []byte("\n"))
@@ -432,7 +502,8 @@ func (m installedMetadata) Extract(ctx context.Context, input *filesystem.ScanIn
 	name, version := m.nameFromPath(input.Path)
 	listed := slices.ContainsFunc(inv.Packages, func(p *extractor.Package) bool {
 		// Directory names have "_" where the version has "-".
-		return PyPI.normalize(p.Name) == PyPI.normalize(name) && strings.ReplaceAll(p.Version, "-", "_") == version
+		return PyPI.normalize(p.Name) == PyPI.normalize(name) &&
+			strings.ReplaceAll(p.Version, "-", "_") == strings.ReplaceAll(version, "-", "_")
 	})
 	if version != "" && !listed {
 		inv.Packages = append(inv.Packages, &extractor.Package{Name: name, Version: version})
@@ -453,19 +524,22 @@ func (installedMetadata) nameFromPath(p string) (name, version string) {
 //     which older tools write. A project installed in place has a
 //     name.egg-info without a version.
 //   - name-version-py3.12.egg/EGG-INFO/PKG-INFO, which setup.py install wrote.
+//
+// Case is ignored, as Python does on a disk that ignores it: there a wheel can
+// make pip create name-version.DIST-INFO, which works like any other.
 func installedDist(p string) (name, version string, ok bool) {
 	dir, base := path.Split(p)
 	dir = path.Clean(dir)
 	var dist string
 	switch {
-	case base == "METADATA":
-		dist, ok = strings.CutSuffix(path.Base(dir), ".dist-info")
-	case base == "PKG-INFO" && path.Base(dir) == "EGG-INFO":
-		dist, ok = strings.CutSuffix(path.Base(path.Dir(dir)), ".egg")
-	case base == "PKG-INFO":
-		dist, ok = strings.CutSuffix(path.Base(dir), ".egg-info")
+	case strings.EqualFold(base, "METADATA"):
+		dist, ok = cutSuffixFold(path.Base(dir), ".dist-info")
+	case strings.EqualFold(base, "PKG-INFO") && strings.EqualFold(path.Base(dir), "EGG-INFO"):
+		dist, ok = cutSuffixFold(path.Base(path.Dir(dir)), ".egg")
+	case strings.EqualFold(base, "PKG-INFO"):
+		dist, ok = cutSuffixFold(path.Base(dir), ".egg-info")
 	default:
-		dist, ok = strings.CutSuffix(base, ".egg-info")
+		dist, ok = cutSuffixFold(base, ".egg-info")
 	}
 	if !ok {
 		return "", "", false
@@ -474,12 +548,27 @@ func installedDist(p string) (name, version string, ok bool) {
 	return name, version, true
 }
 
-// splitDist splits name-version or name-version-py3.12. Neither part can
-// contain "-": tools write "_" instead.
+// cutSuffixFold is strings.CutSuffix ignoring case.
+func cutSuffixFold(s, suffix string) (before string, found bool) {
+	i := len(s) - len(suffix)
+	if i < 0 || !strings.EqualFold(s[i:], suffix) {
+		return s, false
+	}
+	return s[:i], true
+}
+
+// distVersion splits name-version or name-version-py3.12. Tools write "_" for a
+// "-" in the name, but pip also installs a wheel that doesn't, so the version
+// starts at the first digit after a "-".
+var distVersion = regexp.MustCompile(`^(.+?)-([vV]?\d.*?)(?:-py\d.*)?$`)
+
+// splitDist returns the parts of dist, or all of it as the name if it has no
+// version.
 func splitDist(dist string) (name, version string) {
-	name, rest, _ := strings.Cut(dist, "-")
-	version, _, _ = strings.Cut(rest, "-")
-	return name, version
+	if m := distVersion.FindStringSubmatch(dist); m != nil {
+		return m[1], m[2]
+	}
+	return dist, ""
 }
 
 // zippedEgg reports a package that setup.py install left as one zip file,
@@ -492,7 +581,7 @@ func (zippedEgg) Name() string { return "affectd/pypi-zipped-egg" }
 // FileRequired leaves out eggs elsewhere, which are downloads, as wheels are.
 func (zippedEgg) FileRequired(api filesystem.FileAPI) bool {
 	p := api.Path()
-	if path.Ext(p) != ".egg" {
+	if !strings.EqualFold(path.Ext(p), ".egg") {
 		return false
 	}
 	dir := path.Base(path.Dir(p))
@@ -500,7 +589,8 @@ func (zippedEgg) FileRequired(api filesystem.FileAPI) bool {
 }
 
 func (zippedEgg) nameFromPath(p string) (name, version string) {
-	return splitDist(strings.TrimSuffix(path.Base(p), ".egg"))
+	dist, _ := cutSuffixFold(path.Base(p), ".egg")
+	return splitDist(dist)
 }
 
 func (e zippedEgg) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
