@@ -1,12 +1,14 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
@@ -26,48 +28,39 @@ import (
 func npmExtractors() ([]ecosystemExtractor, error) {
 	lockfiles := []struct {
 		newExtractor func(*cpb.PluginConfig) (filesystem.Extractor, error)
+		guard        func(fileExtractor) fileExtractor
 		maxSize      int64
 	}{
-		{packagelockjson.New, maxPackageLockSize},
-		{pnpmlock.New, maxPnpmLockSize},
-		{yarnlock.New, maxYarnLockSize},
-		{bunlock.New, maxBunLockSize},
+		{packagelockjson.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkPackageLock} }, maxPackageLockSize},
+		{pnpmlock.New, func(ex fileExtractor) fileExtractor { return ex }, maxPnpmLockSize},
+		{yarnlock.New, func(ex fileExtractor) fileExtractor { return yarnLockfile{ex} }, maxYarnLockSize},
+		{bunlock.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkBunLock} }, maxBunLockSize},
 	}
 	exs := make([]ecosystemExtractor, 0, len(lockfiles)+1)
 	for _, l := range lockfiles {
-		// A nil configuration leaves the extractors' own size limits off,
-		// so an oversized file is reported by safeio instead of being
-		// skipped without a word.
+		// A nil configuration sets no size limit here: safeio applies
+		// maxSize and reports a file over it.
 		ex, err := l.newExtractor(nil)
 		if err != nil {
 			return nil, fmt.Errorf("inventory: %w", err)
 		}
-		exs = append(exs, ecosystemExtractor{fileExtractor: ex, ecosystem: NPM, maxSize: l.maxSize})
+		exs = append(exs, ecosystemExtractor{fileExtractor: anyCase{l.guard(ex)}, ecosystem: NPM, maxSize: l.maxSize})
 	}
 	exs = append(exs, ecosystemExtractor{fileExtractor: installedManifest{}, ecosystem: NPM, maxSize: maxManifestSize})
 	return exs, nil
 }
 
-// The lockfile limits keep the worst case of one crafted lockfile to about
-// ten seconds of CPU and 128 MB of memory. The extractors hold the whole file
-// and its parse tree in memory, and the package-lock, pnpm and bun ones look
-// up each package's line number by searching the file from the start, so
-// their time grows with the square of the file's size. The worst cases were
-// measured on generated files packed with the smallest possible entries. A
-// lockfile over its limit is reported as too large; those of its packages
-// that are installed are still found through node_modules.
+// The lockfile limits bound what one file can cost a scan. A lockfile over its
+// limit is reported as too large; those of its packages that are installed are
+// still found through node_modules.
 const (
 	// maxPackageLockSize holds roughly 1,000 packages as npm writes them.
-	// The worst case takes 8 seconds and 40 MB.
 	maxPackageLockSize = 512 << 10
-	// maxPnpmLockSize holds a few thousand packages. The worst cases take
-	// 11 seconds, or 120 MB for a parse tree 100 times the file's size.
+	// maxPnpmLockSize holds a few thousand packages.
 	maxPnpmLockSize = 1 << 20
-	// maxYarnLockSize holds over 10,000 packages. Its parser is linear;
-	// the worst case takes 115 MB.
+	// maxYarnLockSize holds over 10,000 packages.
 	maxYarnLockSize = 4 << 20
-	// maxBunLockSize holds a few thousand packages. The worst case takes
-	// 8 seconds and 30 MB.
+	// maxBunLockSize holds a few thousand packages.
 	maxBunLockSize = 512 << 10
 )
 
@@ -75,16 +68,85 @@ const (
 // few kilobytes; the largest published ones are tens of kilobytes.
 const maxManifestSize = 1 << 20
 
+// anyCase offers a lockfile to its extractor under the lower-case form of its
+// name. On macOS and Windows, npm opens the file whatever case its name is in.
+type anyCase struct{ fileExtractor }
+
+// FileRequired is asked about every file in a scan, so it allocates only for a
+// name that has capitals.
+func (a anyCase) FileRequired(api filesystem.FileAPI) bool {
+	if p := api.Path(); lowerCaseBase(p) != p {
+		api = lowerCaseFile{api}
+	}
+	return a.fileExtractor.FileRequired(api)
+}
+
+func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	in := *input
+	in.Path = lowerCaseBase(input.Path)
+	return a.fileExtractor.Extract(ctx, &in)
+}
+
+type lowerCaseFile struct{ filesystem.FileAPI }
+
+func (f lowerCaseFile) Path() string { return lowerCaseBase(f.FileAPI.Path()) }
+
+func lowerCaseBase(p string) string {
+	dir, base := path.Split(p)
+	if lower := strings.ToLower(base); lower != base {
+		return dir + lower
+	}
+	return p
+}
+
+// errAliasChain means a yarn.lock names a package through a chain of aliases,
+// which yarn never writes.
+var errAliasChain = errors.New("yarn.lock has a chain of aliases")
+
+// maxAliases is how many aliases one yarn.lock name may go through. Real ones
+// go through at most one.
+const maxAliases = 3
+
+// errYarnIncomplete means a yarn.lock wasn't read to its end, or an entry has
+// no version. yarn always writes one.
+var errYarnIncomplete = errors.New("yarn.lock was only partly read")
+
+// yarnLockfile reads a yarn.lock with two checks: that no name goes through a
+// chain of aliases, and that every entry was read whole.
+type yarnLockfile struct{ fileExtractor }
+
+func (y yarnLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	b, err := io.ReadAll(input.Reader)
+	if err != nil {
+		return scalibrinv.Inventory{}, err
+	}
+	for line := range bytes.Lines(b) {
+		// An entry is named by what comes before the first comma.
+		first, _, _ := bytes.Cut(line, []byte(","))
+		if bytes.Count(first, []byte("@npm:")) > maxAliases {
+			return scalibrinv.Inventory{}, errAliasChain
+		}
+	}
+	r := &errReader{r: bytes.NewReader(b)}
+	in := *input
+	in.Reader = r
+	inv, err := y.fileExtractor.Extract(ctx, &in)
+	if err != nil {
+		return inv, err
+	}
+	unknown := func(p *extractor.Package) bool { return p.Version == "" }
+	if !r.eof || slices.ContainsFunc(inv.Packages, unknown) {
+		return inv, errYarnIncomplete
+	}
+	return inv, nil
+}
+
 // errNoVersion means an installed package's package.json has no usable
-// version. npm can't install a package without one, so the file was altered
-// after installation.
+// version. npm doesn't need one there: it installs by the registry's data.
 var errNoVersion = errors.New("package.json has no version")
 
-// installedManifest reads the package.json of an installed package. It
-// doesn't use SCALIBR's package.json extractor, which skips without an error
-// any manifest that has a field such as "contributes" or
-// "engines": {"vscode": ...}, or no name: one added field would hide a
-// malicious package. It reads only what identifies the package.
+// installedManifest reads the package.json of an installed package. It reads
+// only what identifies the package, whatever other fields the file has.
 type installedManifest struct{}
 
 func (installedManifest) Name() string { return "affectd/npm-installed-manifest" }
@@ -103,30 +165,48 @@ func (installedManifest) FileRequired(api filesystem.FileAPI) bool {
 // the two apart, so both are reported: the cost is an extra entry under the
 // alias's name, which matches nothing unless a malicious package of that
 // name and version exists.
-func (installedManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	dirName, _ := installedName(input.Path) // FileRequired accepted the path
+//
+// If the manifest gives no version, the names are reported without one, together
+// with an error.
+func (m installedManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	dirName := m.nameFromPath(input.Path)
 	b, err := io.ReadAll(input.Reader)
 	if err != nil {
-		return scalibrinv.Inventory{}, err
+		return scalibrinv.Inventory{}, err // the scanner reports nameFromPath
 	}
-	// A map keeps keys exactly as written. Struct fields would also match
-	// "Version" or "VERSION", which npm ignores, so a manifest could show
-	// npm one version and affectd another. RawMessage defers each value's
-	// type, so a name that isn't a string can't make the manifest unreadable.
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(b, &m); err != nil {
-		return scalibrinv.Inventory{}, err
+	// A map keeps keys exactly as written, which is how npm reads them.
+	// RawMessage defers each value's type, so a name that isn't a string
+	// can't make the manifest unreadable.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: dirName}}}, err
 	}
 	var version string
-	if json.Unmarshal(m["version"], &version) != nil || version == "" {
-		return scalibrinv.Inventory{}, errNoVersion
+	if json.Unmarshal(fields["version"], &version) == nil {
+		version = cleanVersion(version)
+	}
+	if version == "" {
+		err = errNoVersion
 	}
 	pkgs := []*extractor.Package{{Name: dirName, Version: version}}
 	var name string
-	if json.Unmarshal(m["name"], &name) == nil && name != "" && name != dirName {
+	if json.Unmarshal(fields["name"], &name) == nil && name != "" && name != dirName {
 		pkgs = append(pkgs, &extractor.Package{Name: name, Version: version})
 	}
-	return scalibrinv.Inventory{Packages: pkgs}, nil
+	return scalibrinv.Inventory{Packages: pkgs}, err
+}
+
+// nameFromPath returns the name of the package whose manifest is at path.
+func (installedManifest) nameFromPath(path string) string {
+	name, _ := installedName(path)
+	return name
+}
+
+// cleanVersion returns version as npm publishes it: without spaces or a "v" or
+// "=" in front, and without build metadata.
+func cleanVersion(version string) string {
+	version, _, _ = strings.Cut(strings.TrimLeft(version, "v= \t\r\n"), "+")
+	return strings.TrimSpace(version)
 }
 
 // installedName returns the name of the installed package whose package.json
@@ -134,24 +214,30 @@ func (installedManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 // directory directly inside node_modules, or inside a scope directory there.
 // That covers npm's nested layout and pnpm's store under node_modules/.pnpm.
 // A package.json anywhere else is a project's own manifest, or a file inside
-// a package, such as a test fixture or a module-type marker.
+// a package, such as a test fixture or a module-type marker. Case is ignored,
+// because npm and Node open the file in any case on macOS and Windows.
 func installedName(p string) (string, bool) {
-	if path.Base(p) != "package.json" {
+	if !strings.EqualFold(path.Base(p), "package.json") {
 		return "", false
 	}
-	dir := path.Dir(p)
+	return packageFolder(path.Dir(p))
+}
+
+// packageFolder returns the name of the package installed in the
+// slash-separated directory dir, and whether dir is where one is installed.
+func packageFolder(dir string) (string, bool) {
 	name, parent := path.Base(dir), path.Dir(dir)
 	// npm names can't start with a dot or be node_modules, so these are
 	// npm's and pnpm's own directories, such as .bin and .pnpm. A scope
 	// directory holds packages but isn't one.
-	if name == "node_modules" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") {
+	if strings.EqualFold(name, "node_modules") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "@") {
 		return "", false
 	}
 	if scope := path.Base(parent); strings.HasPrefix(scope, "@") {
 		name = scope + "/" + name
 		parent = path.Dir(parent)
 	}
-	if path.Base(parent) != "node_modules" {
+	if !strings.EqualFold(path.Base(parent), "node_modules") {
 		return "", false
 	}
 	return name, true

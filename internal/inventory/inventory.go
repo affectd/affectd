@@ -8,7 +8,8 @@
 // from scanned files. Strip control and invisible characters before display.
 // A package can also ship anything under its own node_modules, as bundled
 // dependencies do, so it can make the scan report packages that aren't really
-// installed: that causes false alarms, never missed packages.
+// installed. It writes its own package.json too, so the version found there
+// can be false.
 package inventory
 
 import (
@@ -18,7 +19,9 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	pathpkg "path"
 	"slices"
+	"strings"
 
 	"github.com/affectd/affectd/internal/safeio"
 )
@@ -35,9 +38,15 @@ const NPM Ecosystem = "npm"
 type Package struct {
 	Ecosystem Ecosystem
 	Name      string
-	Version   string
-	// Locations are the files that list this version, relative to the scan
-	// root with forward slashes, sorted. There is at least one.
+	// Version is empty if it isn't known, as for a dependency installed from a
+	// Git repository or a URL, or a package whose package.json is missing or
+	// broken. Such a package can be any version, so matching mustn't take it as
+	// unaffected. It isn't always a semantic version: yarn gives the packages of
+	// a workspace "0.0.0-use.local".
+	Version string
+	// Locations are the files that list this version, and the folders of
+	// installed packages that have no package.json, relative to the scan root
+	// with forward slashes, sorted. There is at least one.
 	Locations []string
 }
 
@@ -65,18 +74,18 @@ type Result struct {
 }
 
 var (
-	// ErrUnparsable means an extractor rejected a file's contents. The
-	// extractor's own message isn't kept, because it can quote the file.
+	// ErrUnparsable means a file's contents were rejected. It says no more, so
+	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
-	// ErrExtractorPanic means an extractor crashed on a file. The scan
-	// recovers so that one crafted file can't stop protection.
+	// ErrExtractorPanic means an extractor panicked on a file. The scan
+	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
 // Scan walks root and returns every package its lockfiles and installed
 // package directories list. Files it can't read or parse are reported in
 // Result.Errors and skipped. It returns an error only if the walk itself
-// fails, such as when ctx is done.
+// fails, such as when ctx is done or root can't be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	exs, err := npmExtractors()
 	if err != nil {
@@ -86,14 +95,21 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
-	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}}
+	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, folders: map[string]bool{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
+		if err != nil && path == "." {
+			return err // nothing was scanned, which isn't an empty inventory
+		}
 		if err != nil {
 			// Recorded, and the walk goes on past the directory it couldn't
 			// read: one unreadable directory mustn't end the scan.
 			s.errors = append(s.errors, FileError{path, err})
+			if _, ok := s.folders[path]; ok {
+				s.folders[path] = true // unread, so it may hold anything
+			}
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
+		s.trackFolder(path, d)
 		// Symlinks aren't followed: whatever they point to inside the root
 		// is reached by the walk itself. Directories, FIFOs, sockets and
 		// devices hold no packages.
@@ -121,6 +137,29 @@ type scanner struct {
 	extractors []ecosystemExtractor
 	found      map[key]map[string]bool // version → the files that list it
 	errors     []FileError
+	// folders are the npm package folders in which no package.json has been
+	// met, and whether they hold anything but other packages.
+	folders map[string]bool
+}
+
+// trackFolder keeps s.folders up to date for the entry at path. The walk
+// reaches a folder before anything in it.
+func (s *scanner) trackFolder(path string, d fs.DirEntry) {
+	dir, base := pathpkg.Split(path)
+	dir = strings.TrimSuffix(dir, "/")
+	if _, ok := s.folders[dir]; ok {
+		switch {
+		case d.Type().IsRegular() && strings.EqualFold(base, "package.json"):
+			delete(s.folders, dir)
+		case !strings.EqualFold(base, "node_modules"):
+			s.folders[dir] = true
+		}
+	}
+	if d.IsDir() {
+		if _, ok := packageFolder(path); ok {
+			s.folders[path] = false
+		}
+	}
 }
 
 // scanFile runs every extractor that wants the file at path.
@@ -154,6 +193,11 @@ func (s *scanner) add(p Package, path string) {
 }
 
 func (s *scanner) result() *Result {
+	for folder, used := range s.folders {
+		if name, _ := packageFolder(folder); used {
+			s.add(Package{Ecosystem: NPM, Name: name}, folder)
+		}
+	}
 	pkgs := make([]Package, 0, len(s.found))
 	for k, paths := range s.found {
 		pkgs = append(pkgs, Package{

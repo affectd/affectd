@@ -1,11 +1,13 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 
 	"github.com/google/osv-scalibr/extractor"
 	"github.com/google/osv-scalibr/extractor/filesystem"
@@ -24,12 +26,28 @@ type fileExtractor interface {
 
 // ecosystemExtractor is an extractor, the ecosystem of the packages it finds,
 // and the largest file it may read. The ecosystem comes from the extractor
-// rather than from the package URL type SCALIBR reports, which says "git"
-// for an npm package installed from a Git repository.
+// rather than from the package URL type, which is "git" for an npm package
+// installed from a Git repository.
 type ecosystemExtractor struct {
 	fileExtractor
 	ecosystem Ecosystem
 	maxSize   int64
+}
+
+// pathNamer is an extractor for files whose path names the installed package
+// they belong to.
+type pathNamer interface {
+	nameFromPath(path string) string
+}
+
+// namedBy returns the package that path itself names, for a file that can't
+// be read: making a file unreadable mustn't hide the package it belongs to.
+func (ex ecosystemExtractor) namedBy(path string) []Package {
+	namer, ok := ex.fileExtractor.(pathNamer)
+	if !ok {
+		return nil
+	}
+	return []Package{{Ecosystem: ex.ecosystem, Name: namer.nameFromPath(path)}}
 }
 
 // fileAPI describes a walked file to an extractor's FileRequired.
@@ -53,10 +71,16 @@ func fileRequired(ex fileExtractor, api fileAPI) (wanted bool, err error) {
 	return ex.FileRequired(api), nil
 }
 
+// A scan keeps every name and version until it ends, so their length is
+// limited. Registries allow far less: npm names have at most 214 characters.
+const (
+	maxNameLen    = 512
+	maxVersionLen = 256
+)
+
 // extract runs ex on the file at path. Packages without a name are dropped.
-// Those SCALIBR marks as local, such as workspace packages and dependencies
-// installed from a tarball path, are kept: the marking can't tell the user's
-// own code from a vendored package.
+// Local ones, such as workspace packages and dependencies installed from a
+// tarball path, are kept, because a local package can be someone else's code.
 //
 // It can return packages together with an error: an extractor that rejects
 // one entry still reports the others, and they are kept so that one bad
@@ -64,7 +88,7 @@ func fileRequired(ex fileExtractor, api fileAPI) (wanted bool, err error) {
 func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path string) ([]Package, error) {
 	f, err := root.Open(ctx, path, ex.maxSize)
 	if err != nil {
-		return nil, err
+		return ex.namedBy(path), err
 	}
 	defer f.Close() //nolint:errcheck // read-only, so closing can't lose data
 	info, err := f.Stat()
@@ -80,28 +104,51 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 	// was cancelled, or the disk failed. Whatever the extractor made of the
 	// truncated input is discarded.
 	if r.err != nil {
-		return nil, r.err
+		return ex.namedBy(path), r.err
 	}
-	// Every extractor in use reads to the end of the file when it succeeds,
-	// except package-lock.json's, which reads nothing when an
-	// npm-shrinkwrap.json beside it takes precedence. One that read part of
-	// the file and stopped has missed whatever came after.
-	if err == nil && r.n > 0 && !r.eof {
+	// A file counts as read only if it was read to its end, or not at all, as
+	// when an npm-shrinkwrap.json takes precedence over the package-lock.json
+	// beside it. A link that was refused may lead to the file that really
+	// counts.
+	if err == nil && (r.n > 0 && !r.eof || fsys.refusedLink) {
 		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
 	pkgs := make([]Package, 0, len(found))
 	for _, p := range found {
-		if p.Name == "" {
-			continue
+		name, version, ok := identity(p)
+		if !ok && err == nil {
+			err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 		}
-		pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: p.Name, Version: p.Version})
+		if name != "" {
+			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: name, Version: version})
+		}
 	}
 	return pkgs, err
 }
 
+// identity returns the name and version to record for p, each empty if it
+// isn't known, and whether p was usable as it is.
+//
+// A dependency installed from a URL can have the address as its version, or as
+// its name when the lockfile gives none. The address can hold a credential, so
+// none of it is kept.
+func identity(p *extractor.Package) (name, version string, ok bool) {
+	if strings.Contains(p.Name, ":") || len(p.Name) > maxNameLen {
+		return "", "", false
+	}
+	if strings.ContainsAny(p.Version, ":/") {
+		return p.Name, "", true
+	}
+	if len(p.Version) > maxVersionLen {
+		return p.Name, "", false
+	}
+	return p.Name, p.Version, true
+}
+
 // runExtract calls ex.Extract, turning a panic into ErrExtractorPanic and any
 // error into ErrUnparsable, which comes with whatever packages the extractor
-// returned. The extractor's error is dropped because it can quote the file.
+// returned. The extractor's own message is dropped, so that no error quotes the
+// file.
 func runExtract(ctx context.Context, ex fileExtractor, input *filesystem.ScanInput) (pkgs []*extractor.Package, err error) {
 	defer func() {
 		if recover() != nil {
@@ -115,9 +162,13 @@ func runExtract(ctx context.Context, ex fileExtractor, input *filesystem.ScanInp
 	return inv.Packages, nil
 }
 
+// byteOrderMark is the UTF-8 byte order mark. Package managers ignore one at the
+// start of a file.
+var byteOrderMark = []byte("\ufeff")
+
 // errReader records how an extractor read its file: the first error other
-// than io.EOF, which extractors wrap in messages of their own or ignore, how
-// many bytes it read, and whether it reached the end.
+// than io.EOF, how many bytes it read, and whether it reached the end. It
+// leaves out a byte order mark at the start of the file.
 type errReader struct {
 	r   io.Reader
 	err error
@@ -127,6 +178,11 @@ type errReader struct {
 
 func (e *errReader) Read(p []byte) (int, error) {
 	n, err := e.r.Read(p)
+	// Every extractor starts with a buffer that holds the whole mark.
+	if e.n == 0 && bytes.HasPrefix(p[:n], byteOrderMark) {
+		e.n = int64(len(byteOrderMark))
+		n = copy(p, p[len(byteOrderMark):n])
+	}
 	e.n += int64(n)
 	switch {
 	case err == io.EOF: //nolint:errorlint // io.Reader returns io.EOF itself, never wrapped
@@ -138,17 +194,20 @@ func (e *errReader) Read(p []byte) (int, error) {
 }
 
 // scanFS gives an extractor the scan root as SCALIBR's filesystem, so that a
-// file it opens beside the one it was given goes through safeio too. The
-// package-lock.json extractor opens npm-shrinkwrap.json to check whether it
-// exists and never closes it, so scanFS closes everything it opened once the
-// extraction ends. Listing directories and statting by name aren't needed by
-// any extractor in use, so they report errors.ErrUnsupported, as SCALIBR's
-// filesystem interface allows.
+// file it opens beside the one it was given goes through safeio too, as when
+// the package-lock.json extractor checks for an npm-shrinkwrap.json. scanFS
+// owns the files it opened and closes them once the extraction ends. Listing
+// directories and statting by name aren't needed by any extractor in use, so
+// they report errors.ErrUnsupported, as SCALIBR's filesystem interface allows.
 type scanFS struct {
 	ctx     context.Context
 	root    *safeio.Root
 	maxSize int64
 	opened  []*safeio.File
+	// refusedLink is set when a file wasn't opened because it is a link inside
+	// the root. The scan doesn't read files through links, so an extractor
+	// mustn't take it that this one is read elsewhere.
+	refusedLink bool
 }
 
 func (s *scanFS) Open(name string) (fs.File, error) {
@@ -160,6 +219,10 @@ func (s *scanFS) Open(name string) (fs.File, error) {
 		return nil, err
 	}
 	s.opened = append(s.opened, f)
+	if link, err := s.root.IsSymlink(name); err != nil || link {
+		s.refusedLink = true
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	}
 	return f, nil
 }
 
