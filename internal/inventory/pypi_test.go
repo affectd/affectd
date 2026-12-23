@@ -54,6 +54,8 @@ var pythonProject = []Package{
 	// In a category of its own, beside default and develop.
 	{PyPI, "zipp", "3.21.0", []string{"pipenv-app/Pipfile.lock"}},
 	{PyPI, "zipped-egg", "1.5", []string{venv + "zipped_egg-1.5-py3.12.egg"}},
+	// An npm package without a package.json, which ships a requirements.txt.
+	{NPM, "native-addon", "", []string{"node_modules/native-addon"}},
 }
 
 func TestInventoryPyPI(t *testing.T) {
@@ -163,6 +165,67 @@ func TestInventoryInstalledMetadata(t *testing.T) {
 	}
 }
 
+// The metadata of a project installed in place is in a directory that names no
+// version, so without it the version isn't known.
+func TestInventoryInstalledWithoutVersion(t *testing.T) {
+	const file = "src/foo_bar.egg-info/PKG-INFO"
+	unknown := []Package{{PyPI, "foo-bar", "", []string{file}}}
+	for metadata, tt := range map[string]struct {
+		want    []Package
+		wantErr error
+	}{
+		"Name: foo-bar\nVersion: 1.0\n":        {[]Package{{PyPI, "foo-bar", "1.0", []string{file}}}, nil},
+		"Name: foo-bar\n":                      {unknown, ErrUnparsable},
+		strings.Repeat("x", maxMetadataSize+1): {unknown, safeio.ErrTooLarge},
+	} {
+		res := scanFile(t, file, metadata)
+		assertPackages(t, res.Packages, tt.want)
+		assertOneError(t, res, file, tt.wantErr)
+	}
+}
+
+// Names and versions follow the rules that npm's do: none is an address, and
+// neither is longer than its limit.
+func TestInventoryPyPITextLimits(t *testing.T) {
+	const file = "poetry.lock"
+	entry := func(name, version string) string {
+		return fmt.Sprintf("[[package]]\nname = %q\nversion = %q\n", name, version)
+	}
+	unknown := []Package{{PyPI, "six", "", []string{file}}}
+	for _, tt := range []struct {
+		name, content string
+		want          []Package
+		wantErr       error
+	}{
+		{"address as version", entry("six", "https://user:FAKE-token-0000@example.com/six.whl"), unknown, nil},
+		{"address as name", entry("https://user:FAKE-token-0000@example.com/six.whl", "1"), nil, ErrUnparsable},
+		{"long name", entry(strings.Repeat("x", maxNameLen+1), "1"), nil, ErrUnparsable},
+		{"long version", entry("six", strings.Repeat("1", maxVersionLen+1)), unknown, ErrUnparsable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, tt.content)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, file, tt.wantErr)
+		})
+	}
+}
+
+// On a disk that ignores case, package managers open these too.
+func TestInventoryPyPIFileNameCase(t *testing.T) {
+	for file, content := range map[string]string{
+		"Poetry.lock":                         "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"PDM.lock":                            "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"UV.LOCK":                             "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"PyLock.toml":                         "[[packages]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"pipfile.lock":                        `{"default":{"six":{"version":"==1.16.0"}}}`,
+		"Site-Packages/six-1.16.0-py3.12.egg": "not opened",
+	} {
+		res := scanFile(t, file, content)
+		assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{file}}})
+		assertOneError(t, res, file, nil)
+	}
+}
+
 func TestInventoryZippedEggs(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
@@ -175,6 +238,7 @@ func TestInventoryZippedEggs(t *testing.T) {
 	assertPackages(t, res.Packages, []Package{
 		{PyPI, "foo-bar", "1.0", []string{"lib/site-packages/foo_bar-1.0-py3.12.egg"}},
 		{PyPI, "old", "2.0", []string{"lib/dist-packages/old-2.0.egg"}},
+		{PyPI, "unnamed", "", []string{"lib/site-packages/unnamed.egg"}},
 	})
 	assertOneError(t, res, "lib/site-packages/unnamed.egg", ErrIncomplete)
 }
@@ -182,6 +246,8 @@ func TestInventoryZippedEggs(t *testing.T) {
 func TestInventoryPipfileLock(t *testing.T) {
 	const file = "Pipfile.lock"
 	six := []Package{{PyPI, "six", "1.16.0", []string{file}}}
+	// Beside six, the package a, whose version isn't known.
+	unknown := []Package{{PyPI, "a", "", []string{file}}, six[0]}
 	tests := []struct {
 		name    string
 		content string
@@ -194,20 +260,21 @@ func TestInventoryPipfileLock(t *testing.T) {
 			[]Package{six[0], {PyPI, "six", "1.17.0", []string{file}}}, nil},
 		// Pipenv's keys are case-sensitive, so only the first is real.
 		{"other case", `{"default":{"six":{"version":"==1.16.0","Version":"==6.6.6"}},"Default":null}`, six, nil},
-		{"no version", `{"default":{"six":{"version":"==1.16.0"},"mine":{"path":"."}}}`, six, nil},
-		{"not pinned", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":">=1"}}}`, six, ErrIncomplete},
-		{"version isn't text", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":1}}}`, six, ErrIncomplete},
-		{"package isn't an object", `{"default":{"six":{"version":"==1.16.0"},"a":"==1"}}`, six, ErrIncomplete},
+		{"no version", `{"default":{"six":{"version":"==1.16.0"},"a":{"path":"."}}}`, unknown, nil},
+		{"not pinned", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":">=1"}}}`, unknown, ErrIncomplete},
+		{"version isn't text", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":1}}}`, unknown, ErrIncomplete},
+		{"package isn't an object", `{"default":{"six":{"version":"==1.16.0"},"a":"==1"}}`, unknown, ErrIncomplete},
 		{"category isn't an object", `{"default":{"six":{"version":"==1.16.0"}},"docs":[]}`, six, ErrIncomplete},
 		{"not JSON", "default", nil, ErrUnparsable},
 		// Pipenv writes the name and version into one requirement line.
-		{"marker in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1;python_version>'3'"}}}`, six, ErrIncomplete},
-		{"brackets in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"(==1)"}}}`, six, ErrIncomplete},
-		{"second line in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1\nb==2"}}}`, six, ErrIncomplete},
+		{"marker in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1;python_version>'3'"}}}`, unknown, ErrIncomplete},
+		{"brackets in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"(==1)"}}}`, unknown, ErrIncomplete},
+		{"second line in the version", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":"==1\nb==2"}}}`, unknown, ErrIncomplete},
 		{"version in the name", `{"default":{"six":{"version":"==1.16.0"},"a==2 #":{"version":"==1"}}}`, six, ErrIncomplete},
 		{"extra in the name", `{"default":{"six":{"version":"==1.16.0"},"a[b]":{"version":"==1"}}}`, six, ErrIncomplete},
 		{"archive with a version", `{"default":{"six":{"version":"==1.16.0","file":"https://example.com/a-1-py3-none-any.whl"}}}`, six, ErrIncomplete},
-		{"archive", `{"default":{"six":{"version":"==1.16.0"},"a":{"file":"https://example.com/a-1-py3-none-any.whl"}}}`, six, ErrIncomplete},
+		{"archive", `{"default":{"six":{"version":"==1.16.0"},"a":{"file":"https://example.com/a-1-py3-none-any.whl"}}}`, unknown, nil},
+		{"repository", `{"default":{"six":{"version":"==1.16.0"},"a":{"git":"https://user:FAKE-token-0000@example.com/a.git","ref":"0"}}}`, unknown, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -281,7 +348,10 @@ func TestInventoryRequirements(t *testing.T) {
 		{"include in brackets", "(-r notes ==1\nsix==1.16.0\n", six, ErrIncomplete},
 		{"include after an extra", "[x]-r notes==1\nsix==1.16.0\n", six, ErrIncomplete},
 		{"URL", "six==1.16.0\nhttps://example.com/a-1-py3-none-any.whl\n", six, ErrIncomplete},
-		{"named URL", "six==1.16.0\na @ https://example.com/a-1-py3-none-any.whl\n", six, ErrIncomplete},
+		{"named URL", "six==1.16.0\na @ https://example.com/a-1-py3-none-any.whl\n",
+			[]Package{{PyPI, "a", "", []string{file}}, six[0]}, nil},
+		{"named repository", "six==1.16.0\na[b] @ git+https://user:FAKE-token-0000@example.com/a.git@v1\n",
+			[]Package{{PyPI, "a", "", []string{file}}, six[0]}, nil},
 		{"path", "six==1.16.0\n./a-1-py3-none-any.whl\n", six, ErrIncomplete},
 		{"archive", "six==1.16.0\na-1.tar.gz\n", six, ErrIncomplete},
 		// The user's own project.
@@ -338,15 +408,15 @@ func TestInventoryRequirementsNameCase(t *testing.T) {
 	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"Requirements.txt"}}})
 }
 
-// PEP 751 lets a package leave its version out. uv.lock does so only for the
-// user's own projects.
+// PEP 751 lets a package leave its version out, and uv.lock the user's own
+// projects. Poetry and PDM always write one.
 func TestInventoryPyPINoVersion(t *testing.T) {
 	for file, tt := range map[string]struct {
 		table   string
 		wantErr error
 	}{
 		"poetry.lock": {"package", ErrIncomplete}, "pdm.lock": {"package", ErrIncomplete},
-		"uv.lock": {"package", nil}, "pylock.toml": {"packages", ErrIncomplete},
+		"uv.lock": {"package", nil}, "pylock.toml": {"packages", nil},
 	} {
 		res := scanFile(t, file, "[["+tt.table+"]]\nname = \"evil\"\n")
 		assertPackages(t, res.Packages, []Package{{PyPI, "evil", "", []string{file}}})

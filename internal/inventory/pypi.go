@@ -52,11 +52,10 @@ const (
 // Poetry, PDM, uv, Pipenv and PEP 751, pinned requirements files, and the
 // metadata of each installed package.
 //
-// SCALIBR's other Python extractors are left out because they don't say what
-// is installed: pyproject.toml, setup.py, setup.cfg and notebooks declare
-// what a project asks for, and wheels are downloaded archives. Its Conda
-// extractor reports Conda packages, such as openssl, as PyPI packages of the
-// same name; the Python ones among them are found by their metadata.
+// Other files are left out because they don't say what is installed:
+// pyproject.toml, setup.py, setup.cfg and notebooks declare what a project asks
+// for, and wheels are downloaded archives. Conda's own packages aren't PyPI
+// packages; the Python ones among them are found by their metadata.
 func pypiExtractors() ([]ecosystemExtractor, error) {
 	var errs []error
 	load := func(newExtractor func(*cpb.PluginConfig) (filesystem.Extractor, error)) filesystem.Extractor {
@@ -73,13 +72,13 @@ func pypiExtractors() ([]ecosystemExtractor, error) {
 	}
 
 	exs := []ecosystemExtractor{
-		{fileExtractor: tomlLockfile{poetry, poetry, false}, maxSize: maxTOMLLockSize},
-		{fileExtractor: tomlLockfile{pdm, pdm, false}, maxSize: maxTOMLLockSize},
+		{fileExtractor: anyCase{tomlLockfile{poetry, poetry, false}}, maxSize: maxTOMLLockSize},
+		{fileExtractor: anyCase{tomlLockfile{pdm, pdm, false}}, maxSize: maxTOMLLockSize},
 		// uv.lock has the fields that Poetry's extractor reads, and that one
 		// also reports the project itself.
-		{fileExtractor: tomlLockfile{uv, poetry, true}, maxSize: maxTOMLLockSize},
-		{fileExtractor: tomlLockfile{pep751, pep751, false}, maxSize: maxTOMLLockSize},
-		{fileExtractor: pipfileLock{}, maxSize: maxPipfileLockSize},
+		{fileExtractor: anyCase{tomlLockfile{uv, poetry, true}}, maxSize: maxTOMLLockSize},
+		{fileExtractor: anyCase{tomlLockfile{pep751, pep751, true}}, maxSize: maxTOMLLockSize},
+		{fileExtractor: anyCase{pipfileLock{}}, maxSize: maxPipfileLockSize},
 		{fileExtractor: requirementsFile{reqs}, maxSize: maxRequirementsSize},
 		{fileExtractor: installedMetadata{metadata}, maxSize: maxMetadataSize},
 		// Nothing is read from an egg, so its size doesn't matter.
@@ -96,8 +95,8 @@ func pypiExtractors() ([]ecosystemExtractor, error) {
 type tomlLockfile struct {
 	fileExtractor // names the format and chooses its files
 	parser        fileExtractor
-	// versionless is whether the user's own projects have no version in this
-	// format when they compute it, so that a missing one is no gap.
+	// versionless is whether the format lets a package leave its version out:
+	// uv does for the user's own projects, and PEP 751 for any package.
 	versionless bool
 }
 
@@ -119,8 +118,6 @@ func (l tomlLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) 
 	if err != nil {
 		return inv, err
 	}
-	// PEP 751 lets a package leave its version out, and installers then take
-	// it from the name of the archive.
 	unversioned := func(p *extractor.Package) bool { return p.Version == "" }
 	if !l.versionless && slices.ContainsFunc(inv.Packages, unversioned) {
 		return inv, ErrIncomplete
@@ -139,12 +136,17 @@ func withContents(input *filesystem.ScanInput, b []byte) *filesystem.ScanInput {
 // directory that package managers install into.
 func insideInstalled(p string) bool {
 	for dir := range strings.SplitSeq(path.Dir(p), "/") {
-		switch dir {
-		case "site-packages", "dist-packages", "node_modules":
+		if isSitePackages(dir) || strings.EqualFold(dir, "node_modules") {
 			return true
 		}
 	}
 	return false
+}
+
+// isSitePackages reports whether Python packages are installed into directories
+// of this name.
+func isSitePackages(dir string) bool {
+	return strings.EqualFold(dir, "site-packages") || strings.EqualFold(dir, "dist-packages")
 }
 
 // exactPin matches a constraint that allows one version, and captures it. In
@@ -161,9 +163,7 @@ func exactVersion(spec string) string {
 }
 
 var (
-	// pipfileName and pipfileSpec match what Pipenv writes. It joins the two
-	// into one requirement line, so with other characters either could change
-	// what the other means.
+	// pipfileName and pipfileSpec match what Pipenv writes.
 	pipfileName = regexp.MustCompile(`^[\w.-]+$`)
 	pipfileSpec = regexp.MustCompile(`^[\w.!+*,<=>~ -]*$`)
 )
@@ -175,8 +175,9 @@ type pipfileLock struct{}
 
 func (pipfileLock) Name() string { return "affectd/pipfile-lock" }
 
+// FileRequired expects the lower-case name that anyCase gives.
 func (pipfileLock) FileRequired(api filesystem.FileAPI) bool {
-	return path.Base(api.Path()) == "Pipfile.lock" && !insideInstalled(api.Path())
+	return path.Base(api.Path()) == "pipfile.lock" && !insideInstalled(api.Path())
 }
 
 func (pipfileLock) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
@@ -198,44 +199,46 @@ func (pipfileLock) Extract(_ context.Context, input *filesystem.ScanInput) (scal
 			continue
 		}
 		for name, entry := range entries {
-			version, ok := pipfileVersion(name, entry)
+			if !pipfileName.MatchString(name) {
+				err = ErrIncomplete
+				continue
+			}
+			version, ok := pipfileVersion(entry)
 			if !ok {
 				err = ErrIncomplete
 			}
-			if version != "" {
-				inv.Packages = append(inv.Packages, &extractor.Package{Name: name, Version: version})
-			}
+			inv.Packages = append(inv.Packages, &extractor.Package{Name: name, Version: version})
 		}
 	}
 	return inv, err
 }
 
-// pipfileVersion returns the version that a package's entry pins, and whether
-// the entry could be followed. A package installed from a source directory or a
-// repository has no version. One installed from an archive does, but only the
-// archive's name says it.
-func pipfileVersion(name string, entry json.RawMessage) (version string, ok bool) {
+// pipfileVersion returns the version that a package's entry pins, or "" if it
+// isn't known, and whether the entry is as Pipenv writes it. A package installed
+// from a directory, a repository or a URL has no version there.
+func pipfileVersion(entry json.RawMessage) (version string, ok bool) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(entry, &fields) != nil {
 		return "", false
 	}
-	archive := fields["file"] != nil
 	if fields["version"] == nil {
-		return "", !archive
+		return "", true
 	}
 	var spec string
-	if json.Unmarshal(fields["version"], &spec) != nil || !pipfileName.MatchString(name) || !pipfileSpec.MatchString(spec) {
+	if json.Unmarshal(fields["version"], &spec) != nil || !pipfileSpec.MatchString(spec) {
 		return "", false
 	}
 	version = exactVersion(spec)
-	return version, !archive && (version != "" || spec == "")
+	return version, fields["file"] == nil && (version != "" || spec == "")
 }
 
 var dropBrackets = strings.NewReplacer("(", " ", ")", " ")
 
 var (
+	// directReference matches "name @ URL", and captures the name.
+	directReference = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)\s*(?:\[[^\[\]]*\]\s*)?@`)
 	// namedRequirement matches a package's name, its extras and the start of
-	// its constraints. A URL, a path and "name @ URL" don't match.
+	// its constraints. A URL and a path don't match.
 	namedRequirement = regexp.MustCompile(`^[A-Za-z0-9][\w.-]*\s*(?:\[[^\[\]]*\]\s*)?(?:[<=>!~,]|$)`)
 	// archiveName matches a file that pip installs if it exists.
 	archiveName = regexp.MustCompile(`(?i)\.(?:whl|zip|tar|tar\.\w+|tgz|tbz|txz|tlz)$`)
@@ -251,8 +254,8 @@ type requirementsFile struct {
 
 func (requirementsFile) Name() string { return "affectd/requirements" }
 
-// FileRequired accepts more than SCALIBR does: the common layout is a
-// requirements directory with files such as dev.txt in it.
+// FileRequired accepts the common layouts: a file with "requirements" in its
+// name, or a requirements directory with files such as dev.txt in it.
 func (requirementsFile) FileRequired(api filesystem.FileAPI) bool {
 	return isRequirements(api.Path())
 }
@@ -277,7 +280,8 @@ func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInp
 	var (
 		pins        bytes.Buffer // one requirement on each line
 		versions    []string     // the version each pins
-		missed      bool         // whether packages are listed that can't be followed
+		direct      []*extractor.Package
+		missed      bool // whether packages are listed that can't be followed
 		unpinned    bool
 		constrained bool // whether an unread file can pin what isn't pinned here
 	)
@@ -295,7 +299,10 @@ func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInp
 		line, _, _ = strings.Cut(line, " -")
 		line, _, _ = strings.Cut(line, ";")
 		line = strings.TrimSpace(dropBrackets.Replace(line))
-		if !namedRequirement.MatchString(line) || archiveName.MatchString(line) {
+		if m := directReference.FindStringSubmatch(line); m != nil {
+			// Installed from a URL, so the version isn't known.
+			direct = append(direct, &extractor.Package{Name: m[1]})
+		} else if !namedRequirement.MatchString(line) || archiveName.MatchString(line) {
 			missed = true
 		} else if version := exactVersion(line); version != "" {
 			pins.WriteString(line + "\n")
@@ -316,6 +323,7 @@ func (r requirementsFile) Extract(ctx context.Context, input *filesystem.ScanInp
 	if missed || unpinned && constrained || len(inv.Packages) < len(versions) {
 		err = ErrIncomplete
 	}
+	inv.Packages = append(inv.Packages, direct...)
 	return inv, err
 }
 
@@ -505,7 +513,7 @@ func (m installedMetadata) Extract(ctx context.Context, input *filesystem.ScanIn
 		return PyPI.normalize(p.Name) == PyPI.normalize(name) &&
 			strings.ReplaceAll(p.Version, "-", "_") == strings.ReplaceAll(version, "-", "_")
 	})
-	if version != "" && !listed {
+	if !listed && (version != "" || len(inv.Packages) == 0) {
 		inv.Packages = append(inv.Packages, &extractor.Package{Name: name, Version: version})
 	}
 	return inv, err
@@ -584,8 +592,7 @@ func (zippedEgg) FileRequired(api filesystem.FileAPI) bool {
 	if !strings.EqualFold(path.Ext(p), ".egg") {
 		return false
 	}
-	dir := path.Base(path.Dir(p))
-	return dir == "site-packages" || dir == "dist-packages"
+	return isSitePackages(path.Base(path.Dir(p)))
 }
 
 func (zippedEgg) nameFromPath(p string) (name, version string) {
@@ -595,8 +602,9 @@ func (zippedEgg) nameFromPath(p string) (name, version string) {
 
 func (e zippedEgg) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	name, version := e.nameFromPath(input.Path)
+	inv := scalibrinv.Inventory{Packages: []*extractor.Package{{Name: name, Version: version}}}
 	if version == "" {
-		return scalibrinv.Inventory{}, ErrIncomplete
+		return inv, ErrIncomplete
 	}
-	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: name, Version: version}}}, nil
+	return inv, nil
 }

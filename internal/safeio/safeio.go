@@ -18,7 +18,8 @@
 //   - A device node inside the root is opened before it is refused, so a
 //     scan root must never contain /dev.
 //   - [Root.WalkDir] reads each directory's listing whole, so a directory
-//     with millions of entries costs memory in proportion.
+//     with millions of entries costs memory in proportion. It can't read a
+//     directory whose name isn't valid UTF-8, and reports an error for it.
 //   - Cancellation is checked between system calls, so it can't interrupt an
 //     open or read that blocks: on an NFS, SMB or FUSE mount, or on a cloud
 //     file, such as one in iCloud Drive, that isn't downloaded yet. Reading
@@ -103,6 +104,17 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 		return nil, pathError("open", name, err)
 	}
 	return &File{ctx: ctx, f: f, name: name, size: size, remaining: limit}, nil
+}
+
+// IsSymlink reports whether name, relative to the root, is itself a symlink.
+// [Root.Open] follows one that stays inside the root, and [Root.WalkDir]
+// doesn't.
+func (r *Root) IsSymlink(name string) (bool, error) {
+	info, err := r.root.Lstat(name)
+	if err != nil {
+		return false, pathError("lstat", name, err)
+	}
+	return info.Mode()&fs.ModeSymlink != 0, nil
 }
 
 // WalkDir walks the tree under the root in lexical order, calling fn for the
