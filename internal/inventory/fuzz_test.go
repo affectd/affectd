@@ -316,8 +316,11 @@ func keepsTooMuch(command, url string) bool {
 }
 
 // plainServerNames returns the names in the last "mcpServers" of data, or none
-// if data isn't plain JSON.
+// if data isn't plain JSON or can hold more servers than are read.
 func plainServerNames(data []byte) []string {
+	if len(data) >= maxMCPServers*len(`"":1,`) {
+		return nil
+	}
 	var config, servers map[string]json.RawMessage
 	if json.Unmarshal(data, &config) != nil || json.Unmarshal(config["mcpServers"], &servers) != nil {
 		return nil

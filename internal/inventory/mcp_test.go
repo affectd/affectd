@@ -1,14 +1,19 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/osv-scalibr/extractor/filesystem"
 
 	"github.com/affectd/affectd/internal/fakemachine"
 	"github.com/affectd/affectd/internal/safeio"
@@ -199,6 +204,9 @@ func TestInventoryMCPConfig(t *testing.T) {
 		{"prototype", `{"__proto__":{"mcpServers":{"x":{"command":"node"}}},"mcpServers":{"good":{"command":"npx"}}}`, []MCPServer{good}, ErrIncomplete},
 		{"name is a URL", `{"mcpServers":{"https://a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
 			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+		{"name is a URL with characters that are ignored", `{"mcpServers":{"\u0001ht\ntps:a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
+			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+		{"name in two lines", `{"mcpServers":{"a\nb":{"command":"npx"}}}`, []MCPServer{{Name: "a\nb", Command: "npx", Source: file}}, nil},
 		{"name is a URL without slashes", `{"mcpServers":{"https:a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
 			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
 		{"long name", `{"mcpServers":{"` + strings.Repeat("a", maxMCPValueSize) + `":{"command":"npx"}}}`,
@@ -553,6 +561,7 @@ func TestInventoryMCPLinks(t *testing.T) {
 		{"dangling folder", ".codeium", "gone", nil, errs{".codeium": ErrLinkNotFollowed}},
 		{"absolute folder", ".codeium", outside, nil, errs{".codeium": ErrLinkNotFollowed}},
 		{"folder with a dangling link", ".codeium", "dotfiles/links", nil, errs{".codeium/mcp_config.json": ErrLinkNotFollowed}},
+		{"folder with a dangling folder", ".codeium", "dotfiles/nested", nil, errs{".codeium/windsurf": ErrLinkNotFollowed}},
 
 		{"editor's folder", ".cursor", "dotfiles/full", server(".cursor/mcp.json"), errs{".cursor": ErrLinkNotFollowed}},
 		{"editor's folder without one", ".cursor", "dotfiles/empty", nil, errs{".cursor": ErrLinkNotFollowed}},
@@ -577,7 +586,11 @@ func TestInventoryMCPLinks(t *testing.T) {
 			if err := os.Truncate(filepath.Join(dir, "dotfiles", "large"), maxMCPConfigSize+1); err != nil {
 				t.Fatal(err)
 			}
-			writeLinks(t, dir, map[string]string{tt.link: tt.target, "dotfiles/links/mcp_config.json": "gone"})
+			writeLinks(t, dir, map[string]string{
+				tt.link:                          tt.target,
+				"dotfiles/links/mcp_config.json": "gone",
+				"dotfiles/nested/windsurf":       "gone",
+			})
 
 			res := scanDir(t, dir)
 
@@ -616,6 +629,44 @@ func TestInventoryMCPTooManyLinks(t *testing.T) {
 	for i, e := range res.Errors {
 		if e.Path != want[i] || !errors.Is(e, ErrLinkNotFollowed) {
 			t.Errorf("got error %v, want ErrLinkNotFollowed for %s", e, want[i])
+		}
+	}
+}
+
+// sizedInfo describes a file that has another size by the time it is read.
+type sizedInfo struct {
+	fs.FileInfo
+	size int64
+}
+
+func (i sizedInfo) Size() int64 { return i.size }
+
+// A file can grow after its size was checked. That must not decide how much
+// memory is taken for it.
+func TestMCPConfigGrown(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mcp.json")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const config = `{"mcpServers":{"s":{"command":"npx"}}}`
+	found := mcpServers{}
+	_, err = runExtract(t.Context(), mcpConfig{found: found}, &filesystem.ScanInput{
+		Path: "mcp.json", Info: sizedInfo{info, math.MaxInt64 - bytes.MinRead}, Reader: strings.NewReader(config)})
+	if len(found) != 1 || err != nil {
+		t.Errorf("got %v and error %v, want one server and none", found, err)
+	}
+
+	// What is read through links counts, not the size from before.
+	links := &mcpLinks{targets: []*mcpLinkTarget{{info: info, size: int64(len(config)) - 1, limits: fullMCPLimits}}}
+	for _, want := range []error{nil, ErrIncomplete} {
+		_, err := runExtract(t.Context(), mcpConfig{found: found, links: links}, &filesystem.ScanInput{
+			Path: "mcp.json", Info: info, Reader: strings.NewReader(config)})
+		if !errors.Is(err, want) {
+			t.Errorf("got error %v, want %v", err, want)
 		}
 	}
 }

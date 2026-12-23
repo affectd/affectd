@@ -307,8 +307,11 @@ func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, co
 		}
 		s.errors = s.errors[:before]
 		// The folder doesn't hold it, or holds a link that leads nowhere.
-		if link, err := s.root.IsSymlink(config); err == nil && link {
-			s.errors = append(s.errors, FileError{config, ErrLinkNotFollowed})
+		for p := config; p != path; p = pathpkg.Dir(p) {
+			if link, err := s.root.IsSymlink(p); err == nil && link {
+				s.errors = append(s.errors, FileError{p, ErrLinkNotFollowed})
+				break
+			}
 		}
 	}
 	if missed {
