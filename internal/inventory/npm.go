@@ -32,7 +32,7 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 		maxSize      int64
 	}{
 		{packagelockjson.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkPackageLock} }, maxPackageLockSize},
-		{pnpmlock.New, func(ex fileExtractor) fileExtractor { return ex }, maxPnpmLockSize},
+		{pnpmlock.New, func(ex fileExtractor) fileExtractor { return pnpmLockfile{ex} }, maxPnpmLockSize},
 		{yarnlock.New, func(ex fileExtractor) fileExtractor { return yarnLockfile{ex} }, maxYarnLockSize},
 		{bunlock.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkBunLock} }, maxBunLockSize},
 	}
@@ -72,10 +72,11 @@ const maxManifestSize = 1 << 20
 // name. On macOS and Windows, npm opens the file whatever case its name is in.
 type anyCase struct{ fileExtractor }
 
-// FileRequired is asked about every file in a scan, so it allocates only for a
-// name that has capitals.
+// FileRequired ignores the case of folders too, because lockfiles inside
+// node_modules are skipped. It is asked about every file in a scan, so it
+// allocates only for a path that has capitals.
 func (a anyCase) FileRequired(api filesystem.FileAPI) bool {
-	if p := api.Path(); lowerCaseBase(p) != p {
+	if p := api.Path(); strings.ToLower(p) != p {
 		api = lowerCaseFile{api}
 	}
 	return a.fileExtractor.FileRequired(api)
@@ -83,20 +84,60 @@ func (a anyCase) FileRequired(api filesystem.FileAPI) bool {
 
 func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	in := *input
-	in.Path = lowerCaseBase(input.Path)
+	dir, base := path.Split(input.Path)
+	in.Path = dir + strings.ToLower(base)
 	return a.fileExtractor.Extract(ctx, &in)
 }
 
 type lowerCaseFile struct{ filesystem.FileAPI }
 
-func (f lowerCaseFile) Path() string { return lowerCaseBase(f.FileAPI.Path()) }
+func (f lowerCaseFile) Path() string { return strings.ToLower(f.FileAPI.Path()) }
 
-func lowerCaseBase(p string) string {
-	dir, base := path.Split(p)
-	if lower := strings.ToLower(base); lower != base {
-		return dir + lower
+// pnpmLockfile reads a pnpm-lock.yaml and checks that every package it lists
+// was found. pnpm gives a dependency on a local folder no version, so one may
+// not be.
+type pnpmLockfile struct{ fileExtractor }
+
+func (p pnpmLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	b, err := io.ReadAll(input.Reader)
+	if err != nil {
+		return scalibrinv.Inventory{}, err
 	}
-	return p
+	in := *input
+	in.Reader = bytes.NewReader(b)
+	inv, err := p.fileExtractor.Extract(ctx, &in)
+	if err == nil && len(inv.Packages) != countPnpmPackages(b) {
+		err = errLockfileIncomplete
+	}
+	return inv, err
+}
+
+// countPnpmPackages returns how many packages a pnpm-lock.yaml lists. pnpm
+// writes each one on a line of its own under "packages:", indented by two
+// spaces, with its fields indented further. A file written another way gives a
+// different number than its packages, or -1.
+func countPnpmPackages(b []byte) int {
+	n := 0
+	inPackages := false
+	for line := range bytes.Lines(b) {
+		line = bytes.TrimRight(line, " \r\n")
+		if len(line) == 0 || bytes.HasPrefix(bytes.TrimLeft(line, " "), []byte("#")) {
+			continue
+		}
+		if line[0] != ' ' {
+			value, ok := bytes.CutPrefix(line, []byte("packages:"))
+			if ok && len(value) > 0 && string(value) != " {}" {
+				return -1
+			}
+			inPackages = ok
+			continue
+		}
+		// A very long key is written as "? key", and its value after ": ".
+		if inPackages && bytes.HasPrefix(line, []byte("  ")) && line[2] != ' ' && line[2] != ':' {
+			n++
+		}
+	}
+	return n
 }
 
 // errAliasChain means a yarn.lock names a package through a chain of aliases,
