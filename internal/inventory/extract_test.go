@@ -16,9 +16,9 @@ import (
 	"github.com/affectd/affectd/internal/fakemachine"
 )
 
-// fakeExtractor stands in for a SCALIBR extractor that misbehaves. Only the
-// methods the scanner calls are implemented; the embedded nil interface
-// makes any other call fail the test with a panic.
+// fakeExtractor stands in for an extractor. Only the methods the scanner calls
+// are implemented; the embedded nil interface makes any other call fail the
+// test with a panic.
 type fakeExtractor struct {
 	filesystem.Extractor
 	name     string
@@ -44,7 +44,7 @@ func found(name string) scalibrinv.Inventory {
 	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: name, Version: "1.0.0"}}}
 }
 
-// One crafted file must not stop the scan or hide what the rest of the
+// One bad file must not stop the scan or hide what the rest of the
 // machine holds, whichever way an extractor fails on it.
 func TestInventoryExtractorFailures(t *testing.T) {
 	dir := t.TempDir()
@@ -131,7 +131,7 @@ func TestInventoryScanFS(t *testing.T) {
 	base := t.TempDir()
 	fakemachine.WriteFiles(t, base, map[string]string{"outside/secret": "FAKE-outside-secret-0000", "root/a.lock": "a", "root/b.lock": "b"})
 	if err := os.Symlink(filepath.Join("..", "outside", "secret"), filepath.Join(base, "root", "escape")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
+		t.Fatal(err)
 	}
 	var leaked io.Closer
 	var openErrs []error
@@ -185,9 +185,8 @@ func TestInventoryCancelledDuringLastFile(t *testing.T) {
 	}
 }
 
-// An extractor that stops reading before the end of the file and reports
-// success has missed whatever came after. SCALIBR's yarn.lock extractor does
-// this at a line longer than 64 KiB, which yarn itself accepts.
+// A file that wasn't read to its end is reported, and what was found in it is
+// kept.
 func TestInventoryStoppedEarly(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{"yarn.lock": "# yarn lockfile v1\n\n" +

@@ -6,8 +6,10 @@ package inventory
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -110,6 +112,59 @@ func TestInventoryExtensionsHostile(t *testing.T) {
 	}
 	for _, e := range res.Errors {
 		if want := wantErrs[e.Path]; want == nil || !errors.Is(e, want) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
+// Extensions are recognised by the editor's path to them, which the target of a
+// link doesn't have. A link that can hide some is reported, wherever it leads.
+func TestInventoryExtensionsLinked(t *testing.T) {
+	const manifest = `{"publisher":"pub","name":"ext","version":"1.0.0"}`
+	outside := t.TempDir()
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"dotfiles/extensions/pub.ext-1.0.0/package.json": manifest,
+		"dev/ext/package.json":                           manifest,
+		"dev/list.json":                                  `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
+	})
+	reported := map[string]string{
+		".vscode/extensions":                 "../dotfiles/extensions",
+		".vscode-insiders":                   "dotfiles",
+		".windsurf/extensions":               outside,
+		".cursor/extensions/ext":             "../../dev/ext",
+		".cursor/extensions/extensions.json": "../../dev/list.json",
+	}
+	links := map[string]string{
+		// The link's own name says which extension it is.
+		".cursor/extensions/pub.named-1.0.0": "../../dev/ext",
+		// Nothing here is where an editor installs extensions.
+		"extensions":    "dotfiles/extensions",
+		".cursor/rules": "../dev",
+		"project/.idea": "../dev",
+		".cursor/extensions/pub.named-2.0.0/readme": "../../../dev/list.json",
+	}
+	maps.Copy(links, reported)
+	for link, target := range links {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, link)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := scanDir(t, dir)
+
+	assertPackages(t, res.Packages, []Package{
+		{VSCode, "pub.named", "1.0.0", []string{".cursor/extensions/pub.named-1.0.0"}},
+		{VSCode, "pub.named", "2.0.0", []string{".cursor/extensions/pub.named-2.0.0"}},
+	})
+	if len(res.Errors) != len(reported) {
+		t.Errorf("Errors = %v, want one for each of %v", res.Errors, slices.Sorted(maps.Keys(reported)))
+	}
+	for _, e := range res.Errors {
+		if _, ok := reported[e.Path]; !ok || !errors.Is(e, ErrLinkNotFollowed) {
 			t.Errorf("unexpected error %v", e)
 		}
 	}

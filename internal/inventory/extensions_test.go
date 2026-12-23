@@ -102,15 +102,26 @@ func TestNamedByFolder(t *testing.T) {
 		{"pub.name-1.2.3-alpine-x64", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-universal", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-web", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-unknown", names{{"pub.name", "1.2.3"}}},
+		{"pub.name-1.2.3-undefined", names{{"pub.name", "1.2.3"}}},
 		// A pre-release tag belongs to the version, a platform doesn't.
 		{"pub.name-1.2.3-next.4", names{{"pub.name", "1.2.3-next.4"}}},
 		{"pub.name-1.2.3-beta-linux-x64", names{{"pub.name", "1.2.3-beta"}}},
+		{"pub.name-1.2.3-linux-evil", names{{"pub.name", "1.2.3-linux-evil"}}},
+		{"pub.name-1.2.3-linux-universal", names{{"pub.name", "1.2.3-linux"}}},
+		{"pub.name-1.2.3-win32-web", names{{"pub.name", "1.2.3-win32"}}},
+		{"pub.name-1.2.3-web-universal", names{{"pub.name", "1.2.3-web"}}},
 		// Either the name or the pre-release tag looks like a version.
 		{"pub.name-1.0.0-2.0.0", names{{"pub.name", "1.0.0-2.0.0"}, {"pub.name-1.0.0", "2.0.0"}}},
 		{"pub.name-v1.2.3", names{{"pub.name", "v1.2.3"}}},
+		{"pub.name-=1.2.3", names{{"pub.name", "=1.2.3"}}},
 		// VS Code renames a folder before it deletes it.
 		{"pub.name-1.2.3.1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
 		{"pub.name-1.2.3-win32-x64.-1a2b3c.vsctmp", names{{"pub.name", "1.2.3"}}},
+		// A folder renamed to another case still works on Windows and macOS.
+		{"PUB.NAME-1.2.3-WIN32-X64", names{{"pub.name", "1.2.3"}}},
+		{"PUB.NAME-V1.2.3-Universal", names{{"pub.name", "V1.2.3"}}},
+		{"PUB.NAME-1.2.3.1A2B3C.VSCTMP", names{{"pub.name", "1.2.3"}}},
 		{"pub.na\nme-1.2.3", names{{"pub.na\nme", "1.2.3"}}},
 		{"pub.name", nil},
 		{"pub.name-1.2", nil},
@@ -199,6 +210,26 @@ func TestInventoryExtensionPlaces(t *testing.T) {
 	}
 }
 
+// On Windows and macOS the editor still finds its folders after a change of
+// case, so renaming one mustn't hide what is in it.
+func TestInventoryExtensionFolderCase(t *testing.T) {
+	const (
+		list     = ".VSCode/Extensions/Extensions.JSON"
+		folder   = ".VSCode/Extensions/pub.ext-1.0.0"
+		manifest = folder + "/package.json"
+	)
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		list:     `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
+		manifest: `{"publisher":"pub","name":"ext","version":"1.0.0"}`,
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{{VSCode, "pub.ext", "1.0.0", []string{list, folder, manifest}}})
+	if len(res.Errors) != 0 {
+		t.Errorf("Errors = %v, want none", res.Errors)
+	}
+}
+
 // An extension's author writes its manifest, so nothing in it can hide the
 // extension that the folder names.
 func TestInventoryExtensionManifest(t *testing.T) {
@@ -243,6 +274,33 @@ func TestInventoryExtensionManifest(t *testing.T) {
 	}
 }
 
+// A folder that the editor didn't name says nothing, so only the manifest can
+// give the version. Without one the extension is still listed.
+func TestInventoryExtensionUnknownVersion(t *testing.T) {
+	unknown := func(id, file string) []Package { return []Package{{VSCode, id, "", []string{file}}} }
+	tests := []struct {
+		name, folder, manifest string
+		want                   func(file string) []Package
+	}{
+		{"no version", "ext", `{"publisher":"pub","name":"ext"}`,
+			func(file string) []Package { return unknown("pub.ext", file) }},
+		{"no publisher either", "ext", `{"name":"ext"}`,
+			func(file string) []Package { return unknown("undefined_publisher.ext", file) }},
+		{"folder of another extension", "other.ext-1.0.0", `{"publisher":"pub","name":"ext"}`,
+			func(file string) []Package {
+				return append([]Package{{VSCode, "other.ext", "1.0.0", []string{".vscode/extensions/other.ext-1.0.0"}}}, unknown("pub.ext", file)...)
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := ".vscode/extensions/" + tt.folder + "/package.json"
+			res := scanFile(t, file, tt.manifest)
+			assertPackages(t, res.Packages, tt.want(file))
+			assertOneError(t, res, file, ErrUnparsable)
+		})
+	}
+}
+
 // One entry the scan can't follow must not hide the others in the list.
 func TestInventoryExtensionList(t *testing.T) {
 	const (
@@ -250,6 +308,7 @@ func TestInventoryExtensionList(t *testing.T) {
 		entry = `{"identifier":{"id":"Pub.Ext","uuid":"x"},"version":"1.0.0"}`
 	)
 	listed := []Package{{VSCode, "pub.ext", "1.0.0", []string{file}}}
+	withUnknown := []Package{{VSCode, "a.b", "", []string{file}}, listed[0]}
 	tests := []struct {
 		name    string
 		list    string
@@ -264,7 +323,11 @@ func TestInventoryExtensionList(t *testing.T) {
 		{"entry is null", "[null," + entry + "]", listed, ErrIncomplete},
 		{"no identifier", `[{"version":"1.0.0"},` + entry + "]", listed, ErrIncomplete},
 		{"no ID", `[{"identifier":{},"version":"1.0.0"},` + entry + "]", listed, ErrIncomplete},
-		{"no version", `[{"identifier":{"id":"a.b"}},` + entry + "]", listed, ErrIncomplete},
+		{"no version", `[{"identifier":{"id":"a.b"}},` + entry + "]", withUnknown, ErrIncomplete},
+		{"version not a string", `[{"identifier":{"id":"a.b"},"version":1},` + entry + "]", withUnknown, ErrIncomplete},
+		{"version is a URL", `[{"identifier":{"id":"a.b"},"version":"https://user:FAKE-token-0000@example.com/x"},` + entry + "]", withUnknown, nil},
+		{"ID is a URL", `[{"identifier":{"id":"https://user:FAKE-token-0000@example.com/x"},"version":"1.0.0"},` + entry + "]", listed, ErrUnparsable},
+		{"long ID", `[{"identifier":{"id":"a.` + strings.Repeat("b", maxNameLen) + `"},"version":"1.0.0"},` + entry + "]", listed, ErrUnparsable},
 		{"other-case keys", `[{"identifier":{"id":"pub.ext","ID":"good.ext"},"version":"1.0.0","Version":"2.0.0"}]`, listed, nil},
 		{"cut short", "[" + entry + ",", listed, ErrUnparsable},
 		{"no end", "[" + entry, listed, ErrUnparsable},

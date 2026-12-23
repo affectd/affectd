@@ -7,6 +7,7 @@ import (
 	"io"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/google/osv-scalibr/extractor"
@@ -56,8 +57,8 @@ var editorFolders = map[string]bool{
 // extension that belongs to another profile, or one that was removed and whose
 // code is still on disk.
 //
-// SCALIBR's extractor isn't used: it reads only VS Code's list, never the
-// folders, and drops the whole list for one bad entry.
+// These are affectd's own rather than SCALIBR's, to cover the folders as well
+// as the list, and the other editors built on VS Code.
 func extensionExtractors() []ecosystemExtractor {
 	return []ecosystemExtractor{
 		{fileExtractor: extensionList{}, ecosystem: VSCode, maxSize: maxExtensionListSize},
@@ -65,9 +66,23 @@ func extensionExtractors() []ecosystemExtractor {
 	}
 }
 
+// isEditorFolder reports whether dir is one of editorFolders. Like
+// isExtensionsDir, it ignores case: on Windows and macOS the editor still
+// finds a folder that was renamed to another case.
+func isEditorFolder(dir string) bool {
+	return editorFolders[strings.ToLower(path.Base(dir))]
+}
+
 // isExtensionsDir reports whether an editor installs extensions into dir.
 func isExtensionsDir(dir string) bool {
-	return path.Base(dir) == "extensions" && editorFolders[path.Base(path.Dir(dir))]
+	return strings.EqualFold(path.Base(dir), "extensions") && isEditorFolder(path.Dir(dir))
+}
+
+// linkHidesExtensions reports whether a link at p can lead to extensions that
+// the scan misses. They are recognised by the editor's path to them, and the
+// walk reaches the link's target under another path, if at all.
+func linkHidesExtensions(p string) bool {
+	return isEditorFolder(p) || isExtensionsDir(p) || isExtensionsDir(path.Dir(p))
 }
 
 // extensionList reads extensions.json, an array in which the editor records
@@ -80,7 +95,7 @@ func (extensionList) Name() string { return "affectd/editor-extension-list" }
 // recommends extensions.
 func (extensionList) FileRequired(api filesystem.FileAPI) bool {
 	p := api.Path()
-	return path.Base(p) == "extensions.json" && isExtensionsDir(path.Dir(p))
+	return strings.EqualFold(path.Base(p), "extensions.json") && isExtensionsDir(path.Dir(p))
 }
 
 func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
@@ -102,9 +117,11 @@ func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (sc
 		if err := dec.Decode(&entry); err != nil {
 			return inv, err
 		}
-		if p := listedExtension(entry); p != nil {
+		p := listedExtension(entry)
+		if p != nil {
 			inv.Packages = append(inv.Packages, p)
-		} else {
+		}
+		if p == nil || p.Version == "" {
 			incomplete = ErrIncomplete
 		}
 	}
@@ -120,17 +137,18 @@ func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (sc
 var errNotList = errors.New("extensions.json is not one array")
 
 // listedExtension returns the extension in one entry of extensions.json, or
-// nil if the entry doesn't name one.
+// nil if the entry doesn't name one. Its version is empty if the entry doesn't
+// give it.
 func listedExtension(entry json.RawMessage) *extractor.Package {
 	var fields, identifier map[string]json.RawMessage
 	if json.Unmarshal(entry, &fields) != nil || json.Unmarshal(fields["identifier"], &identifier) != nil {
 		return nil
 	}
-	id, version := stringField(identifier, "id"), stringField(fields, "version")
-	if id == "" || version == "" {
+	id := stringField(identifier, "id")
+	if id == "" {
 		return nil
 	}
-	return &extractor.Package{Name: id, Version: version}
+	return &extractor.Package{Name: id, Version: stringField(fields, "version")}
 }
 
 // extensionManifest reads the package.json of an extension's folder.
@@ -147,7 +165,8 @@ func (extensionManifest) FileRequired(api filesystem.FileAPI) bool {
 }
 
 // Extract reports the extension under the ID and version that the editor goes
-// by when it runs it.
+// by when it runs it. If the manifest gives no version, it reports the ID
+// without one, unless the folder's name already says which version it is.
 func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	b, err := io.ReadAll(input.Reader)
 	if err != nil {
@@ -158,29 +177,41 @@ func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 		return scalibrinv.Inventory{}, err
 	}
 	name, version := stringField(fields, "name"), stringField(fields, "version")
-	if name == "" || version == "" {
-		return scalibrinv.Inventory{}, errNoIdentity
+	if name == "" {
+		return scalibrinv.Inventory{}, errNoName
 	}
 	publisher := stringField(fields, "publisher")
 	if publisher == "" {
 		publisher = "undefined_publisher" // as VS Code does
 	}
-	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: publisher + "." + name, Version: version}}}, nil
+	id := publisher + "." + name
+	if version == "" {
+		err = errNoVersion
+		inFolder := func(p Package) bool { return p.Name == VSCode.normalize(id) }
+		if slices.ContainsFunc(namedByFolder(path.Dir(input.Path)), inFolder) {
+			return scalibrinv.Inventory{}, err
+		}
+	}
+	return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: id, Version: version}}}, err
 }
 
-var errNoIdentity = errors.New("package.json has no name or no version")
+var errNoName = errors.New("package.json has no name")
 
+// These ignore case for the same reason as isEditorFolder.
 var (
 	// removedSuffix is what VS Code adds to a folder's name before it deletes
 	// the folder. One stays behind if the deletion is interrupted.
-	removedSuffix = regexp.MustCompile(`\.-?[0-9a-f]+\.vsctmp$`)
+	removedSuffix = regexp.MustCompile(`(?i)\.-?[0-9a-f]+\.vsctmp$`)
 	// platformSuffix is the platform that a folder's name ends in if the
-	// extension has a build for each. Any other suffix is a pre-release tag,
-	// which Open VSX allows, and belongs to the version.
-	platformSuffix = regexp.MustCompile(`-(?:(?:win32|linux|alpine|darwin)-\w+|web|universal|unknown|undefined)$`)
+	// extension has a build for each. It lists the ones that VS Code has, or
+	// had, because any other suffix is a pre-release tag, which Open VSX
+	// allows, and belongs to the version. A tag spelled like a platform isn't
+	// lost: Open VSX gives every extension a platform, so the folder of
+	// version 1.2.3-web ends in -web-universal.
+	platformSuffix = regexp.MustCompile(`(?i)-(?:(?:win32|linux|alpine|darwin)-(?:x64|arm64|armhf|ia32)|web|universal|unknown|undefined)$`)
 	// versionStart matches where a version can start in a folder's name,
 	// with the prefixes that VS Code's version parser ignores.
-	versionStart = regexp.MustCompile(`-[v=\s]*\d+\.\d+\.\d+`)
+	versionStart = regexp.MustCompile(`(?i)-[v=\s]*\d+\.\d+\.\d+`)
 )
 
 // namedByFolder returns the extension that the folder at the slash-separated

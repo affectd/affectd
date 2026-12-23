@@ -255,7 +255,6 @@ var errTrailingData = errors.New("data after the JSON value")
 // base name. It changes b, and takes what it reads from limits. The servers come
 // without their Source, and those before an error are returned with it.
 func parseMCPConfig(ctx context.Context, b []byte, base string, limits *mcpLimits) ([]MCPServer, error) {
-	b = bytes.TrimPrefix(b, []byte("\ufeff"))
 	if err := blankJSONExtras(b); err != nil {
 		return nil, err
 	}

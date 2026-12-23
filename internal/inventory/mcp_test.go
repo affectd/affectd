@@ -545,10 +545,12 @@ func TestInventoryMCPLinks(t *testing.T) {
 	fakemachine.WriteFiles(t, dir, map[string]string{
 		"dotfiles/cursor.json":              `{"mcpServers":{"file":{"command":"npx"}}}`,
 		"dotfiles/windsurf/mcp_config.json": `{"mcpServers":{"folder":{"command":"npx"}}}`,
+		"dotfiles/cursor/mcp.json":          `{"mcpServers":{"editor":{"command":"npx"}}}`,
 		"home/.codeium/x":                   "",
 		"home/a/.cursor/x":                  "",
 		"home/b/x":                          "",
 		"home/c/x":                          "",
+		"home/d/x":                          "",
 	})
 	for link, target := range map[string]string{
 		"home/a/.cursor/mcp.json": "../../../dotfiles/cursor.json",
@@ -556,6 +558,7 @@ func TestInventoryMCPLinks(t *testing.T) {
 		"home/b/.cursor":          "../../dotfiles", // holds no mcp.json
 		"home/c/.mcp.json":        "gone",
 		"home/c/.claude.json":     "../../../outside",
+		"home/d/.cursor":          "../../dotfiles/cursor",
 	} {
 		symlink(t, target, filepath.Join(dir, filepath.FromSlash(link)))
 	}
@@ -563,12 +566,20 @@ func TestInventoryMCPLinks(t *testing.T) {
 	res := scanDir(t, dir)
 
 	assertServers(t, res.MCPServers, []MCPServer{
+		{Name: "editor", Command: "npx", Source: "home/d/.cursor/mcp.json"},
 		{Name: "file", Command: "npx", Source: "home/a/.cursor/mcp.json"},
 		{Name: "folder", Command: "npx", Source: "home/.codeium/windsurf/mcp_config.json"},
 	})
-	// A link out of the root isn't followed, and that is reported.
-	if len(res.Errors) != 1 || res.Errors[0].Path != "home/c/.claude.json" {
-		t.Errorf("Errors = %v, want one for home/c/.claude.json", res.Errors)
+	// A link out of the root isn't followed, and that is reported. So is one
+	// to an editor's folder, for the extensions that it can hide.
+	want := []string{"home/b/.cursor", "home/c/.claude.json", "home/d/.cursor"}
+	if len(res.Errors) != len(want) {
+		t.Fatalf("Errors = %v, want one for each of %q", res.Errors, want)
+	}
+	for i, e := range res.Errors {
+		if toEditor := e.Path != "home/c/.claude.json"; e.Path != want[i] || errors.Is(e, ErrLinkNotFollowed) != toEditor {
+			t.Errorf("unexpected error %v for %s", e, want[i])
+		}
 	}
 }
 
@@ -584,7 +595,7 @@ func TestInventoryMCPTooManyLinks(t *testing.T) {
 		if err := os.Mkdir(folder, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		symlink(t, "../empty", filepath.Join(folder, ".devin"))
+		symlink(t, "../empty", filepath.Join(folder, ".codeium"))
 	}
 
 	res := scanDir(t, dir)
@@ -593,7 +604,7 @@ func TestInventoryMCPTooManyLinks(t *testing.T) {
 		t.Fatalf("got %d errors, want 2: %v", len(res.Errors), res.Errors)
 	}
 	for i, e := range res.Errors {
-		if want := fmt.Sprintf("p%03d/.devin", links-2+i); e.Path != want || !errors.Is(e, ErrIncomplete) {
+		if want := fmt.Sprintf("p%03d/.codeium", links-2+i); e.Path != want || !errors.Is(e, ErrIncomplete) {
 			t.Errorf("got error %v, want ErrIncomplete for %s", e, want)
 		}
 	}
