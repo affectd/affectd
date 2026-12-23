@@ -157,7 +157,8 @@ func BenchmarkParseMCPConfig(b *testing.B) {
 	b.SetBytes(int64(len(config)))
 	b.ReportAllocs()
 	for b.Loop() {
-		servers, _, err := parseMCPConfig(config, ".claude.json", maxMCPServers)
+		limits := fullMCPLimits
+		servers, err := parseMCPConfig(b.Context(), config, ".claude.json", &limits)
 		if err != nil || len(servers) != 2*benchProjects {
 			b.Fatalf("found %d servers, want %d, error %v", len(servers), 2*benchProjects, err)
 		}

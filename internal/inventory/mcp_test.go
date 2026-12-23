@@ -1,8 +1,12 @@
 package inventory
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -29,9 +33,12 @@ var mcpFixtureServers = []MCPServer{
 	{Name: "github", URL: "https://mcp.example.com", Source: ".claude.json"},
 	{Name: "notes", URL: "https://notes.example.com", Source: ".config/devin/mcp_config.json"},
 	{Name: "one-line", Command: "API_KEY…", Source: "projects/shop/.mcp.json"},
+	// The start of these two is a variable or, if that isn't set, its default.
+	{Name: "payments", URL: "${PAYMENTS_URL}", Source: "projects/shop/.mcp.json"},
 	{Name: "payments", URL: "https://payments.example.com", Source: "projects/shop/.mcp.json"},
 	// A plugin may leave out the "mcpServers" around its servers.
 	{Name: "plugin-db", Command: "${CLAUDE_PLUGIN_ROOT}/servers/db-server", Source: ".claude/plugins/cache/fake-market/fake-plugin/1.0.0/.mcp.json"},
+	{Name: "scripts", Command: "${CLAUDE_PROJECT_DIR}/tools/mcp.sh", Source: "projects/shop/.mcp.json"},
 	{Name: "scripts", Command: "./tools/mcp.sh", Source: "projects/shop/.mcp.json"},
 	{Name: "search", URL: "https://search.example.com", Source: ".codeium/windsurf/mcp_config.json"},
 	{Name: "tickets", Command: "npx", Source: ".claude.json"},
@@ -101,6 +108,7 @@ func TestInventoryMCPPlaces(t *testing.T) {
 		"a/.devin/config.local.json",
 		// Windows and macOS open these too when a tool asks for its file.
 		"cased/.MCP.json",
+		"cased/a/.mcp.JSON",
 		"cased/.Cursor/Mcp.json",
 	}
 	dir := t.TempDir()
@@ -192,6 +200,10 @@ func TestInventoryMCPConfig(t *testing.T) {
 		{"prototype", `{"__proto__":{"mcpServers":{"x":{"command":"node"}}},"mcpServers":{"good":{"command":"npx"}}}`, []MCPServer{good}, ErrIncomplete},
 		{"name is a URL", `{"mcpServers":{"https://a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
 			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+		{"name is a URL without slashes", `{"mcpServers":{"https:a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
+			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+		{"long name", `{"mcpServers":{"` + strings.Repeat("a", maxMCPValueSize) + `":{"command":"npx"}}}`,
+			[]MCPServer{{Name: strings.Repeat("a", maxMCPValueSize), Command: "npx", Source: file}}, nil},
 		{"huge name", `{"mcpServers":{"` + strings.Repeat("a", maxMCPValueSize+1) + `":{"command":"npx"}}}`,
 			[]MCPServer{{Name: "…", Command: "npx", Source: file}}, nil},
 		{"escaped keys", `{"mcp\u0053ervers":{"g\u006fod":{"c\u006fmmand":"npx"}}}`, []MCPServer{good}, nil},
@@ -247,6 +259,8 @@ func TestInventoryMCPClaudeState(t *testing.T) {
 		{"duplicate project without servers", `{"projects":{"/p":{"mcpServers":{"x":{"command":"node"}}},"/p":{}}}`, []MCPServer{other}, nil},
 		{"duplicate projects", `{"projects":{"/q":{"mcpServers":{"x":{"command":"node"}}}},"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`,
 			[]MCPServer{good, {Name: "x", Command: "node", Source: file, Project: "/q"}}, nil},
+		{"long folder", `{"projects":{"` + strings.Repeat("a", maxMCPValueSize) + `":{"mcpServers":{"good":{"command":"npx"}}}}}`,
+			[]MCPServer{{Name: "good", Command: "npx", Source: file, Project: strings.Repeat("a", maxMCPValueSize)}}, nil},
 		{"huge folder", `{"projects":{"` + strings.Repeat("a", maxMCPValueSize+1) + `":{"mcpServers":{"good":{"command":"npx"}}}}}`,
 			[]MCPServer{{Name: "good", Command: "npx", Source: file, Project: "…"}}, nil},
 		{"cut short", `{"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}`, []MCPServer{good}, ErrUnparsable},
@@ -277,6 +291,11 @@ func TestInventoryMCPUnwrapped(t *testing.T) {
 			[]MCPServer{good, {Name: "web", URL: "https://a.example", Source: file}}, nil},
 		{"not all servers", `{"$schema":"x","meta":{"a":1},"good":{"command":"npx"}}`, []MCPServer{good}, nil},
 		{"mcpServers wins", `{"x":{"command":"node"},"mcpServers":{"good":{"command":"npx"}},"y":{"command":"node"}}`, []MCPServer{good}, nil},
+		// It has no program only if the variable isn't set.
+		{"blank default", `{"sh":{"command":"${SHELL:-}"},"web":{"url":"${WEB_URL:- }"}}`, []MCPServer{
+			{Name: "sh", Command: "${SHELL}", Source: file},
+			{Name: "web", URL: "${WEB_URL}", Source: file},
+		}, nil},
 		// Claude Code takes these for no mcpServers, wherever they are.
 		{"mcpServers is null", `{"mcpServers":null,"good":{"command":"npx"}}`, []MCPServer{good}, nil},
 		{"mcpServers is null at the end", `{"good":{"command":"npx"},"mcpServers":null}`, []MCPServer{good}, nil},
@@ -320,7 +339,32 @@ func TestInventoryMCPTooManyServers(t *testing.T) {
 	assertOneError(t, res, file, ErrIncomplete)
 }
 
-func TestMCPProgram(t *testing.T) {
+// Looking at a value takes time, so long ones use up a file's limit sooner.
+func TestParseMCPConfigTooMuchText(t *testing.T) {
+	long := strings.Repeat("a", maxMCPValueSize-1)
+	// The last value isn't looked at, so it takes nothing.
+	config := fmt.Sprintf(`{"mcpServers":{"1":{"command":%q},"2":{"url":%q},"":{"url":%q}}}`, long, long, long+"aa")
+	want := []MCPServer{{Name: "1", Command: long}, {Name: "2", URL: "…"}, {URL: "…"}}
+
+	limits := mcpLimits{servers: 3, text: 2 * maxMCPValueSize}
+	servers, err := parseMCPConfig(t.Context(), []byte(config), "mcp.json", &limits)
+	assertServers(t, servers, want)
+	if err != nil {
+		t.Errorf("got error %v, want none", err)
+	}
+	if limits != (mcpLimits{}) {
+		t.Errorf("%+v is left, want nothing", limits)
+	}
+
+	limits = mcpLimits{servers: 3, text: 2*maxMCPValueSize - 1}
+	servers, err = parseMCPConfig(t.Context(), []byte(config), "mcp.json", &limits)
+	assertServers(t, servers, want[:1])
+	if !errors.Is(err, ErrIncomplete) {
+		t.Errorf("got error %v, want ErrIncomplete", err)
+	}
+}
+
+func TestMCPPrograms(t *testing.T) {
 	tests := []struct{ command, want string }{
 		{"npx", "npx"},
 		{" npx\n", "npx"},
@@ -356,8 +400,11 @@ func TestMCPProgram(t *testing.T) {
 		// Variables, whose default value can be a secret.
 		{"${CLAUDE_PLUGIN_ROOT}/x", "${CLAUDE_PLUGIN_ROOT}/x"},
 		{"${env:HOME}/x", "${env:HOME}/x"},
-		{"${CLAUDE_PROJECT_DIR:-.}/x", "./x"},
-		{"${BIN:-npx --token FAKE-npm-token-0000}", "npx…"},
+		{"${CLAUDE_PROJECT_DIR:-.}/x", "${CLAUDE_PROJECT_DIR}/x or ./x"},
+		{"${BIN:-npx --token FAKE-npm-token-0000}", "${BIN} or npx…"},
+		{"${SHELL:-}", "${SHELL}"},
+		{"${BIN:- 'npx'}", "${BIN} or npx"},
+		{"${A:-npx} ${B:-FAKE-npm-token-0000}", "${A}… or npx…"},
 		{"./x-${TOKEN:-FAKE-npm-token-0000}/y", "./x-${TOKEN}/y"},
 		{"${A:-${B:-npx}}", "…"}, // where the default ends depends on the reader
 		{"./x${A:-${B}FAKE-npm-token-0000}", "…"},
@@ -370,13 +417,13 @@ func TestMCPProgram(t *testing.T) {
 		{strings.Repeat("a", maxMCPValueSize+1), "…"},
 	}
 	for _, tt := range tests {
-		if got := mcpProgram(tt.command); got != tt.want {
-			t.Errorf("mcpProgram(%q) = %q, want %q", tt.command, got, tt.want)
+		if got := strings.Join(mcpPrograms(tt.command), " or "); got != tt.want {
+			t.Errorf("mcpPrograms(%q) = %q, want %q", tt.command, got, tt.want)
 		}
 	}
 }
 
-func TestMCPAddress(t *testing.T) {
+func TestMCPAddresses(t *testing.T) {
 	tests := []struct{ url, want string }{
 		{"https://mcp.example.com/mcp", "https://mcp.example.com"},
 		{"https://mcp.example.com", "https://mcp.example.com"},
@@ -401,13 +448,17 @@ func TestMCPAddress(t *testing.T) {
 		{"${BASE_URL}/mcp", "${BASE_URL}"},
 		{"https://a${A:-${B}FAKE-npm-token-0000}.example.com", "…"},
 		{"${env:BASE_URL}", "${env:BASE_URL}"},
-		{"${BASE_URL:-https://mcp.example.com/x}/mcp", "https://mcp.example.com"},
+		{"${BASE_URL:-https://mcp.example.com/x}/mcp", "${BASE_URL} or https://mcp.example.com"},
+		{"${BASE_URL:-https://user:FAKE-npm-token-0000@mcp.example.com}/", "${BASE_URL} or https://mcp.example.com"},
 		{"https://${HOST}:${PORT}/mcp", "https://${HOST}:${PORT}"},
 		{"https://${TENANT:-FAKE-npm-token-0000}.example.com/", "https://${TENANT}.example.com"},
 		// Nothing here is known to be a host.
 		{"FAKE-npm-token-0000", "…"},
 		{"mcp.example.com/mcp", "…"},
 		{"ftp://mcp.example.com", "…"},
+		// Letters that Go takes for an "s" and a "k" if it ignores case.
+		{"http\u017f://mcp.example.com", "…"},
+		{"https://${\u212aEY}.example.com", "…"},
 		{"FAKE-npm-token-0000://mcp.example.com", "…"},
 		{"https://user:FAKE-npm-token-0000", "…"},
 		{"https://user:123456@", "…"},
@@ -423,8 +474,138 @@ func TestMCPAddress(t *testing.T) {
 		{"https://" + strings.Repeat("a", maxMCPValueSize) + "@a.example", "…"},
 	}
 	for _, tt := range tests {
-		if got := mcpAddress(tt.url); got != tt.want {
-			t.Errorf("mcpAddress(%q) = %q, want %q", tt.url, got, tt.want)
+		if got := strings.Join(mcpAddresses(tt.url), " or "); got != tt.want {
+			t.Errorf("mcpAddresses(%q) = %q, want %q", tt.url, got, tt.want)
 		}
+	}
+}
+
+// symlink makes a link. Windows allows that only to some users.
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(filepath.FromSlash(target), link)
+	if err != nil && runtime.GOOS == "windows" {
+		t.Skipf("can't make links here: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Links to one file cost nothing to make, so all of them together may have only
+// what one file may. They don't take that from links to other files.
+func TestInventoryMCPLinkLimits(t *testing.T) {
+	dir := t.TempDir()
+	var servers strings.Builder
+	servers.WriteString(`{"mcpServers":{"0":{"command":"npx"}`)
+	for i := 1; i < maxMCPServers/2; i++ {
+		fmt.Fprintf(&servers, `,"%d":{"command":"npx"}`, i)
+	}
+	servers.WriteString("}}")
+	big := `{"mcpServers":{}}` + strings.Repeat(" ", maxMCPConfigSize/2)
+	fakemachine.WriteFiles(t, dir, map[string]string{"servers": servers.String(), "big": big, "other": `{"mcpServers":{"other":{"command":"npx"}}}`, "z/.mcp.json": servers.String()})
+	link := func(target, dirName string) {
+		if err := os.Mkdir(filepath.Join(dir, dirName), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, "../"+target, filepath.Join(dir, dirName, ".mcp.json"))
+	}
+	link("servers", "a1")
+	link("servers", "a2")
+	link("servers", "a3") // no servers are left for it
+	link("big", "b1")
+	link("big", "b2") // no size is left for it
+	link("other", "c1")
+
+	res := scanDir(t, dir)
+
+	// A file that isn't a link has limits of its own.
+	if want := maxMCPServers + maxMCPServers/2 + 1; len(res.MCPServers) != want {
+		t.Errorf("got %d servers, want %d", len(res.MCPServers), want)
+	}
+	if other := (MCPServer{Name: "other", Command: "npx", Source: "c1/.mcp.json"}); !slices.Contains(res.MCPServers, other) {
+		t.Errorf("missing %+v", other)
+	}
+	var paths []string
+	for _, e := range res.Errors {
+		if !errors.Is(e, ErrIncomplete) {
+			t.Errorf("unexpected error %v", e)
+		}
+		paths = append(paths, e.Path)
+	}
+	if want := []string{"a3/.mcp.json", "b2/.mcp.json"}; !slices.Equal(paths, want) {
+		t.Errorf("errors are for %q, want %q", paths, want)
+	}
+}
+
+// The walk doesn't follow links, but a config is often one into a dotfiles
+// folder, where nothing about the file's own name says what it is.
+func TestInventoryMCPLinks(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"dotfiles/cursor.json":              `{"mcpServers":{"file":{"command":"npx"}}}`,
+		"dotfiles/windsurf/mcp_config.json": `{"mcpServers":{"folder":{"command":"npx"}}}`,
+		"home/.codeium/x":                   "",
+		"home/a/.cursor/x":                  "",
+		"home/b/x":                          "",
+		"home/c/x":                          "",
+	})
+	for link, target := range map[string]string{
+		"home/a/.cursor/mcp.json": "../../../dotfiles/cursor.json",
+		"home/.codeium/windsurf":  "../../dotfiles/windsurf",
+		"home/b/.cursor":          "../../dotfiles", // holds no mcp.json
+		"home/c/.mcp.json":        "gone",
+		"home/c/.claude.json":     "../../../outside",
+	} {
+		symlink(t, target, filepath.Join(dir, filepath.FromSlash(link)))
+	}
+
+	res := scanDir(t, dir)
+
+	assertServers(t, res.MCPServers, []MCPServer{
+		{Name: "file", Command: "npx", Source: "home/a/.cursor/mcp.json"},
+		{Name: "folder", Command: "npx", Source: "home/.codeium/windsurf/mcp_config.json"},
+	})
+	// A link out of the root isn't followed, and that is reported.
+	if len(res.Errors) != 1 || res.Errors[0].Path != "home/c/.claude.json" {
+		t.Errorf("Errors = %v, want one for home/c/.claude.json", res.Errors)
+	}
+}
+
+// Following a link takes time even if it leads to no configuration, so only so
+// many are tried. The rest are reported, one error for each link.
+func TestInventoryMCPTooManyLinks(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"empty/x": ""})
+	// Each could hold four configurations.
+	const links = maxMCPLinks/4 + 2
+	for i := range links {
+		folder := filepath.Join(dir, fmt.Sprintf("p%03d", i))
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		symlink(t, "../empty", filepath.Join(folder, ".devin"))
+	}
+
+	res := scanDir(t, dir)
+
+	if len(res.Errors) != 2 {
+		t.Fatalf("got %d errors, want 2: %v", len(res.Errors), res.Errors)
+	}
+	for i, e := range res.Errors {
+		if want := fmt.Sprintf("p%03d/.devin", links-2+i); e.Path != want || !errors.Is(e, ErrIncomplete) {
+			t.Errorf("got error %v, want ErrIncomplete for %s", e, want)
+		}
+	}
+}
+
+// A scan that is cancelled doesn't wait for the rest of a large file.
+func TestParseMCPConfigCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	limits := fullMCPLimits
+	servers, err := parseMCPConfig(ctx, []byte(`{"mcpServers":{"a":{"command":"npx"}}}`), ".mcp.json", &limits)
+	if len(servers) != 0 || !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v and error %v, want none and context.Canceled", servers, err)
 	}
 }

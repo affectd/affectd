@@ -106,17 +106,18 @@ var (
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
 	// or MCP servers in a way the scan can't follow. Those it could follow are
-	// reported.
-	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify")
+	// reported. It also means that a limit was reached, on the servers read or
+	// on the links followed, so a file behind a link may not have been read.
+	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify, or more than it reads")
 	// ErrExtractorPanic means an extractor crashed on a file. The scan
 	// recovers so that one crafted file can't stop protection.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
 // Scan walks root and returns every package its lockfiles, installed package
-// directories and editors list, and every MCP server its AI tools do. Files it can't read or parse are reported in
-// Result.Errors and skipped. It returns an error only if the walk itself
-// fails, such as when ctx is done.
+// directories and editors list, and every MCP server its AI tools do. Files it
+// can't read or parse are reported in Result.Errors and skipped. It returns an
+// error only if the walk itself fails, such as when ctx is done.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	npm, err := npmExtractors()
 	if err != nil {
@@ -156,9 +157,7 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		for _, p := range namedByFolder(path) {
 			s.add(p, path)
 		}
-		for _, config := range linkedMCPConfigs(path, d) {
-			s.scanLinked(ctx, config, d)
-		}
+		s.scanLinked(ctx, path, d)
 		return nil
 	})
 	// WalkDir reports a cancellation even when it lands while the last file
@@ -180,6 +179,7 @@ type scanner struct {
 	extractors []ecosystemExtractor
 	found      map[key]map[string]bool // version → the files that list it
 	errors     []FileError
+	linked     int // how many paths through links were tried
 }
 
 // scanFile runs every extractor that wants the file at path.
@@ -206,12 +206,20 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 	}
 }
 
-// scanLinked is scanFile for a file that is behind the link d, if it exists.
+// scanLinked runs scanFile on each MCP configuration behind the link at path,
+// if there are any.
 func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry) {
-	before := len(s.errors)
-	s.scanFile(ctx, path, d)
-	if len(s.errors) > before && errors.Is(s.errors[before], fs.ErrNotExist) {
-		s.errors = s.errors[:before]
+	for _, config := range linkedMCPConfigs(path, d) {
+		if s.linked == maxMCPLinks {
+			s.errors = append(s.errors, FileError{path, ErrIncomplete})
+			return
+		}
+		s.linked++
+		before := len(s.errors)
+		s.scanFile(ctx, config, d)
+		if len(s.errors) > before && errors.Is(s.errors[before], fs.ErrNotExist) {
+			s.errors = s.errors[:before]
+		}
 	}
 }
 
