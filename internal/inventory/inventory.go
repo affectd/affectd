@@ -1,7 +1,7 @@
 // Package inventory lists what is installed under a scan root: packages from
 // lockfiles and from installed package directories, and editor extensions. It
-// parses with OSV-SCALIBR's extractors, or its own where those can miss a
-// package, and reads every file through internal/safeio. Each new ecosystem is
+// parses with OSV-SCALIBR's extractors, or its own where those cover more
+// places, and reads every file through internal/safeio. Each new ecosystem is
 // another set of extractors here, never a special case in matching.
 //
 // Everything it returns is attacker-written: names, versions and paths come

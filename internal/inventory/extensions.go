@@ -56,8 +56,8 @@ var editorFolders = map[string]bool{
 // extension that belongs to another profile, or one that was removed and whose
 // code is still on disk.
 //
-// SCALIBR's extractor isn't used: it reads only VS Code's list, never the
-// folders, and drops the whole list for one bad entry.
+// These are affectd's own rather than SCALIBR's, to cover the folders as well
+// as the list, and the other editors built on VS Code.
 func extensionExtractors() []ecosystemExtractor {
 	return []ecosystemExtractor{
 		{fileExtractor: extensionList{}, ecosystem: VSCode, maxSize: maxExtensionListSize},
