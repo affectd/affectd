@@ -88,6 +88,9 @@ var (
 	// ErrUnparsable means an extractor rejected a file's contents. The
 	// extractor's own message isn't kept, because it can quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
+	// ErrIncomplete means a file was read, but it lists or includes packages
+	// in a way the scan can't follow. Those it could follow are reported.
+	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
 	// ErrExtractorPanic means an extractor crashed on a file. The scan
 	// recovers so that one crafted file can't stop protection.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")

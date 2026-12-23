@@ -137,6 +137,8 @@ func FuzzExtractPyPI(f *testing.F) {
 		f.Add(uint8(i), readSeed(f, file.seed))
 	}
 	f.Add(uint8(5), []byte("\xff\xfes\x00i\x00x\x00=\x00=\x001\x00"))
+	f.Add(uint8(4), []byte(`{"docs":{"a":{"version":"===1"},"b":{"version":1}},"x":[]}`))
+	f.Add(uint8(5), []byte("# coding: latin-1\n\x85a (==1,<2)\r--requirement=b.txt"))
 	f.Add(uint8(5), []byte("-r other.txt\nsix==1.0 \\\n --hash=x"))
 
 	exs, err := pypiExtractors()
@@ -148,6 +150,7 @@ func FuzzExtractPyPI(f *testing.F) {
 	allowed := map[string]bool{}
 	for _, ex := range exs {
 		allowed[ex.Name()+": "+ErrUnparsable.Error()] = true
+		allowed[ex.Name()+": "+ErrIncomplete.Error()] = true
 	}
 
 	f.Fuzz(func(t *testing.T, which uint8, data []byte) {
@@ -169,7 +172,7 @@ func FuzzExtractPyPI(f *testing.F) {
 				t.Errorf("error %q is not exactly one of the scanner's own", e.Err)
 			}
 		}
-		if strings.HasSuffix(name, "METADATA") && len(data) <= maxMetadataSize {
+		if strings.HasSuffix(name, "METADATA") {
 			assertInstalledX(t, res.Packages)
 		}
 	})

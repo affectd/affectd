@@ -31,6 +31,21 @@ func TestCheckTOML(t *testing.T) {
 		{"after a stray closing bracket", "]]]]\nb = " + brackets, false},
 		{"unclosed string", `a = "` + brackets, true},
 		{"unclosed multi-line string", `a = """` + brackets, true},
+		{"identifying keys", "[[package]]\nname = 'a'\n\"version\" = '1'\n[[packages]]\n", true},
+		{"key in another case", "[[package]]\nVersion = '1'\n", false},
+		{"quoted key in another case", "[[package]]\n'NAME' = 'a'\n", false},
+		{"dotted key in another case", "a . Version = '1'\n", false},
+		{"inline table key in another case", "package = [{name = 'a', Version = '1'}]\n", false},
+		{"table in another case", "[[Package]]\n", false},
+		// Case folding makes the long s an s.
+		{"key with a letter that folds", "\"ver\u017fion\" = '1'\n", false},
+		{"key that only contains one", "Versions = 1\nfile-Name = 2\n", true},
+		{"escaped key", `"\u0056ersion" = '1'` + "\n", false},
+		{"other case in a value", "a = 'Version = 1'\n", true},
+		// SCALIBR parses such a line on its own.
+		{"name line in a string", "a = '''\n\tname = {a.a.a = 1}\n'''\n", false},
+		{"name line at the end of a string", "a = \"\"\"\nx\nname = \"\"\"\n", false},
+		{"name line that opens a string", "name = '''\na'''\n", true},
 	}
 	for _, tt := range tests {
 		if err := checkTOML([]byte(tt.toml)); (err == nil) != tt.ok {
@@ -69,6 +84,8 @@ wheels = [
 		{"long header after a byte-order mark", "\ufeff[" + strings.Repeat("a", 50_000) + "]\n" + keys(2_000), false},
 		{"long inline table key", strings.Repeat("a", 50_000) + " = {" + strings.ReplaceAll(keys(2_000), "\n", ",") + "}\n", false},
 		{"long header, then a short one", "[" + strings.Repeat("a", 50_000) + "]\n[b]\n" + keys(2_000), true},
+		// The parser keeps an escaped copy, twice as long.
+		{"quoted keys", "['" + strings.Repeat(`"`, 20_000) + "']\n" + keys(2_000), false},
 		{"one-key tables", "a = [" + strings.Repeat("{a=1},", 400_000) + "]\n", false},
 		{"numbers", "a = [" + strings.Repeat("1,", 2_000_000) + "]\n", false},
 	}

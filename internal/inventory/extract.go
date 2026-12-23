@@ -32,6 +32,27 @@ type ecosystemExtractor struct {
 	maxSize   int64
 }
 
+// pathNamer is an extractor for files whose path holds the name and version
+// of the installed package they belong to. The version is empty if a path
+// doesn't.
+type pathNamer interface {
+	nameFromPath(path string) (name, version string)
+}
+
+// namedBy returns the package that path itself names, for a file that can't
+// be read: making a file unreadable mustn't hide the package it belongs to.
+func (ex ecosystemExtractor) namedBy(path string) []Package {
+	namer, ok := ex.fileExtractor.(pathNamer)
+	if !ok {
+		return nil
+	}
+	name, version := namer.nameFromPath(path)
+	if version == "" {
+		return nil
+	}
+	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version}}
+}
+
 // fileAPI describes a walked file to an extractor's FileRequired.
 type fileAPI struct {
 	path string
@@ -64,7 +85,7 @@ func fileRequired(ex fileExtractor, api filesystem.FileAPI) (wanted bool, err er
 func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path string) ([]Package, error) {
 	f, err := root.Open(ctx, path, ex.maxSize)
 	if err != nil {
-		return nil, err
+		return ex.namedBy(path), err
 	}
 	defer f.Close() //nolint:errcheck // read-only, so closing can't lose data
 	info, err := f.Stat()
@@ -80,7 +101,7 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 	// was cancelled, or the disk failed. Whatever the extractor made of the
 	// truncated input is discarded.
 	if r.err != nil {
-		return nil, r.err
+		return ex.namedBy(path), r.err
 	}
 	// Every extractor in use reads to the end of the file when it succeeds,
 	// except package-lock.json's, which reads nothing when an
@@ -100,8 +121,9 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 }
 
 // runExtract calls ex.Extract, turning a panic into ErrExtractorPanic and any
-// error into ErrUnparsable, which comes with whatever packages the extractor
-// returned. The extractor's error is dropped because it can quote the file.
+// error but ErrIncomplete into ErrUnparsable. Either comes with whatever
+// packages the extractor returned. The extractor's own error is dropped
+// because it can quote the file.
 func runExtract(ctx context.Context, ex fileExtractor, input *filesystem.ScanInput) (pkgs []*extractor.Package, err error) {
 	defer func() {
 		if recover() != nil {
@@ -109,10 +131,13 @@ func runExtract(ctx context.Context, ex fileExtractor, input *filesystem.ScanInp
 		}
 	}()
 	inv, err := ex.Extract(ctx, input)
-	if err != nil {
-		return inv.Packages, fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
+	switch {
+	case errors.Is(err, ErrIncomplete):
+		err = fmt.Errorf("%s: %w", ex.Name(), ErrIncomplete)
+	case err != nil:
+		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
-	return inv.Packages, nil
+	return inv.Packages, err
 }
 
 // errReader records how an extractor read its file: the first error other

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,9 @@ var pythonProject = []Package{
 	{PyPI, "torch-local", "2.5.1-cpu", []string{venv + "torch_local-2.5.1_cpu.dist-info/METADATA"}},
 	// The user's own project again: uv.lock lists it like a dependency.
 	{PyPI, "uv-app", "0.1.0", []string{"uv-app/uv.lock"}},
+	// In a category of its own, beside default and develop.
+	{PyPI, "zipp", "3.21.0", []string{"pipenv-app/Pipfile.lock"}},
+	{PyPI, "zipped-egg", "1.5", []string{venv + "zipped_egg-1.5-py3.12.egg"}},
 }
 
 func TestInventoryPyPI(t *testing.T) {
@@ -132,11 +136,61 @@ func TestInventoryInstalledMetadata(t *testing.T) {
 		{"empty", "", []Package{fromDir}, ErrUnparsable},
 		{"no version", "Name: foo-bar\n", []Package{fromDir}, ErrUnparsable},
 		{"line too long", "Keywords: " + strings.Repeat("x", 70<<10) + "\nName: foo-bar\nVersion: 1.0\n", []Package{fromDir}, ErrUnparsable},
-		{"too large", strings.Repeat("x", maxMetadataSize+1), nil, safeio.ErrTooLarge},
+		{"too large", strings.Repeat("x", maxMetadataSize+1), []Package{fromDir}, safeio.ErrTooLarge},
+		// Python ends a line at a lone "\r".
+		{"carriage return", "Name: foo-bar\nSummary: x\rVersion: 2.0\nVersion: 1.0\n",
+			[]Package{fromDir, {PyPI, "foo-bar", "2.0", []string{file}}}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			res := scanFile(t, file, tt.metadata)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, file, tt.wantErr)
+		})
+	}
+}
+
+func TestInventoryZippedEggs(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"lib/site-packages/foo_bar-1.0-py3.12.egg": "not opened",
+		"lib/dist-packages/old-2.0.egg":            "not opened",
+		"lib/site-packages/unnamed.egg":            "not opened",
+		"Downloads/other-3.0-py3.12.egg":           "not installed",
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{
+		{PyPI, "foo-bar", "1.0", []string{"lib/site-packages/foo_bar-1.0-py3.12.egg"}},
+		{PyPI, "old", "2.0", []string{"lib/dist-packages/old-2.0.egg"}},
+	})
+	assertOneError(t, res, "lib/site-packages/unnamed.egg", ErrIncomplete)
+}
+
+func TestInventoryPipfileLock(t *testing.T) {
+	const file = "Pipfile.lock"
+	six := []Package{{PyPI, "six", "1.16.0", []string{file}}}
+	tests := []struct {
+		name    string
+		content string
+		want    []Package
+		wantErr error
+	}{
+		{"own category", `{"_meta":{"pipfile-spec":6},"docs":{"six":{"version":"==1.16.0"}}}`, six, nil},
+		{"arbitrary equality", `{"default":{"six":{"version":"===1.16.0"}}}`, six, nil},
+		{"two versions", `{"default":{"six":{"version":"==1.16.0"}},"docs":{"six":{"version":"==1.17.0"}}}`,
+			[]Package{six[0], {PyPI, "six", "1.17.0", []string{file}}}, nil},
+		// Pipenv's keys are case-sensitive, so only the first is real.
+		{"other case", `{"default":{"six":{"version":"==1.16.0","Version":"==6.6.6"}},"Default":null}`, six, nil},
+		{"no version", `{"default":{"six":{"version":"==1.16.0"},"mine":{"path":"."}}}`, six, nil},
+		{"not pinned", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":">=1"}}}`, six, ErrIncomplete},
+		{"version isn't text", `{"default":{"six":{"version":"==1.16.0"},"a":{"version":1}}}`, six, ErrIncomplete},
+		{"package isn't an object", `{"default":{"six":{"version":"==1.16.0"},"a":"==1"}}`, six, ErrIncomplete},
+		{"category isn't an object", `{"default":{"six":{"version":"==1.16.0"}},"docs":[]}`, six, ErrIncomplete},
+		{"not JSON", "default", nil, ErrUnparsable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, tt.content)
 			assertPackages(t, res.Packages, tt.want)
 			assertOneError(t, res, file, tt.wantErr)
 		})
@@ -167,9 +221,37 @@ func TestInventoryRequirements(t *testing.T) {
 		{"UTF-8 with a byte-order mark", "\ufeffsix==1.16.0\n", six, nil},
 		// The walk reads both of these itself, if they exist.
 		{"includes requirements files", "-r requirements/base.txt\n-r dev-requirements.txt\nsix==1.16.0\n", six, nil},
-		{"includes a file the walk skips", "-r base.txt\nsix==1.16.0\n", six, ErrUnparsable},
-		{"includes a file outside the root", "-r ../requirements.txt\nsix==1.16.0\n", six, ErrUnparsable},
-		{"line too long", "six==1.16.0\n#" + strings.Repeat("x", 70<<10) + "\n", nil, ErrUnparsable},
+		{"long option for one", "--requirement dev-requirements.txt\nsix==1.16.0\n", six, nil},
+		// A constraints file installs nothing.
+		{"constraints", "-c constraints.txt\nsix==1.16.0\n", six, nil},
+		{"includes a file the walk skips", "-r base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"no space", "-rbase.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"long option", "--requirement base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"long option with =", "--requirement=base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"after another option", "--pre -r base.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"includes a file outside the root", "-r ../requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"includes an absolute path", "-r /srv/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"includes a URL", "-r https://example.com/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"includes a variable", "-r ${X}/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"includes a file in a package", "-r node_modules/x/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
+		{"name too long", "six==1.16.0\n" + strings.Repeat("x", 70<<10) + "==1.0\n", nil, ErrUnparsable},
+		{"other constraints", "six<2,==1.16.0,!=1.15\n", six, nil},
+		{"brackets", "six (==1.16.0) ; python_version == '3.12'\n", six, nil},
+		{"only the marker is exact", "six>=1 ; python_version == '3.12'\n", nil, nil},
+		{"continued", "six\\\n==1.16.0 \\\n  --hash=sha256:FAKE0000\n", six, nil},
+		{"a comment ends a continued line", "six==1.16.0 \\\n# a comment \\\na>=1\n", six, nil},
+		{"variable", "six==1.16.0\na==${X}\n", six, ErrIncomplete},
+		{"unknown syntax", "six==1.16.0\na>1,==2\n", six, ErrIncomplete},
+		{"other white space", "\u00a0-r\x1fbase.txt\nsix==1.16.0\x1f# comment\n", six, ErrIncomplete},
+		{"UTF-7", "# coding: utf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
+		{"UTF-32", "\xff\xfe\x00\x00s\x00\x00\x00", nil, ErrUnparsable},
+		{"Latin-1", "# coding: latin-1\n# caf\xe9\x85six==1.16.0\n", six, nil},
+	}
+	// pip ends a line at each of these.
+	for _, newline := range []string{"\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\u0085", "\u2028", "\u2029"} {
+		tests = append(tests, tests[0])
+		added := &tests[len(tests)-1]
+		added.name, added.content = fmt.Sprintf("line break %+q", newline), "# comment"+newline+"six==1.16.0"+newline+"a>=1"
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -190,6 +272,18 @@ func TestInventoryPyPINestedTOML(t *testing.T) {
 			assertPackages(t, res.Packages, nil)
 			assertOneError(t, res, file, ErrUnparsable)
 		})
+	}
+}
+
+// The parser takes "Version" for "version", and picks one at random when a
+// package has both, so a file that has either must be reported.
+func TestInventoryPyPITOMLKeyCase(t *testing.T) {
+	for file, table := range map[string]string{
+		"poetry.lock": "package", "pdm.lock": "package", "uv.lock": "package", "pylock.toml": "packages",
+	} {
+		res := scanFile(t, file, "[["+table+"]]\nname = \"evil\"\nversion = \"6.6.6\"\nVersion = \"1.0\"\n")
+		assertPackages(t, res.Packages, nil)
+		assertOneError(t, res, file, ErrUnparsable)
 	}
 }
 
