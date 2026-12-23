@@ -226,6 +226,39 @@ func TestInventoryPyPIFileNameCase(t *testing.T) {
 	}
 }
 
+// The folders that packages are installed into are known in any case: a lockfile
+// in one is the package author's own, and lists nothing installed here.
+func TestInventoryPyPIInstalledFolderCase(t *testing.T) {
+	six := "name = \"six\"\nversion = \"1.16.0\"\n"
+	files := map[string]string{
+		"poetry.lock":      "[[package]]\n" + six,
+		"pdm.lock":         "[[package]]\n" + six,
+		"uv.lock":          "[[package]]\n" + six,
+		"pylock.toml":      "[[packages]]\n" + six,
+		"Pipfile.lock":     `{"default":{"six":{"version":"==1.16.0"}}}`,
+		"requirements.txt": "six==1.16.0\n",
+	}
+	for _, folder := range []string{"Site-Packages/pkg/", "DIST-PACKAGES/pkg/", "Node_Modules/pkg/"} {
+		for name, content := range files {
+			res := scanFile(t, folder+name, content)
+			for _, p := range res.Packages {
+				if p.Ecosystem == PyPI {
+					t.Errorf("%s: found %+v, want no Python package", folder+name, p)
+				}
+			}
+			assertOneError(t, res, folder+name, nil)
+		}
+	}
+	for _, file := range []string{
+		"Site-Packages/six-1.16.0.dist-info/METADATA",
+		"DIST-PACKAGES/six-1.16.0.egg-info/PKG-INFO",
+	} {
+		res := scanFile(t, file, "Metadata-Version: 2.1\nName: six\nVersion: 1.16.0\n")
+		assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{file}}})
+		assertOneError(t, res, file, nil)
+	}
+}
+
 func TestInventoryZippedEggs(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
