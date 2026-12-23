@@ -1,0 +1,1 @@
+{ "plugin-db": { "command": "${CLAUDE_PLUGIN_ROOT}/servers/db-server", "args": ["--password", "FAKE-plugin-password-0000"] } }

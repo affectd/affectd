@@ -122,3 +122,40 @@ func BenchmarkInventoryPyPI(b *testing.B) {
 		}
 	}
 }
+
+// writeMCPConfigs writes a home directory with benchProjects projects. Each
+// has two servers of its own and two in .claude.json, which is about 1 MB.
+func writeMCPConfigs(b *testing.B, dir string) {
+	b.Helper()
+	const servers = `{"mcpServers":{"github":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"Authorization":"Bearer FAKE-token-0000"}},` +
+		`"files":{"command":"npx","args":["-y","server-files","/home/fake-user"],"env":{"KEY":"FAKE-key-0000"}}}`
+	files := make(map[string]string, benchProjects+1)
+	projects := make([]string, benchProjects)
+	state := strings.Repeat(`{"display":"A prompt that the user typed","pastedContents":{}},`, 80)
+	for i := range projects {
+		files[fmt.Sprintf("projects/p%d/.mcp.json", i)] = servers + "}"
+		projects[i] = fmt.Sprintf(`"/home/fake-user/projects/p%d":%s,"history":[%s{}]}`, i, servers, state)
+	}
+	files[".claude.json"] = `{"projects":{` + strings.Join(projects, ",") + "}}"
+	fakemachine.WriteFiles(b, dir, files)
+}
+
+// benchProjects is more than most developers have opened in an AI tool.
+const benchProjects = 200
+
+// BenchmarkInventoryMCP scans the configurations of benchProjects projects.
+func BenchmarkInventoryMCP(b *testing.B) {
+	dir := b.TempDir()
+	writeMCPConfigs(b, dir)
+	root := openRoot(b, dir)
+	b.ReportAllocs()
+	for b.Loop() {
+		res, err := Scan(b.Context(), root)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(res.MCPServers) != 4*benchProjects || len(res.Errors) != 0 {
+			b.Fatalf("found %d servers and %d errors, want %d and none", len(res.MCPServers), len(res.Errors), 4*benchProjects)
+		}
+	}
+}

@@ -1,8 +1,9 @@
 // Package inventory lists what is installed under a scan root: packages from
-// lockfiles and from installed package directories, and editor extensions. It
-// parses with OSV-SCALIBR's extractors, or its own where those can miss a
-// package, and reads every file through internal/safeio. Each new ecosystem is
-// another set of extractors here, never a special case in matching.
+// lockfiles and from installed package directories, editor extensions, and the
+// MCP servers that AI tools are configured to use. It parses with OSV-SCALIBR's
+// extractors, or its own where those can miss a package, and reads every file
+// through internal/safeio. Each new ecosystem is another set of extractors here,
+// never a special case in matching.
 //
 // Everything it returns is attacker-written: names, versions and paths come
 // from scanned files. Strip control and invisible characters before display.
@@ -93,6 +94,8 @@ func (e FileError) Unwrap() error { return e.Err }
 type Result struct {
 	// Packages are sorted by ecosystem, name and version, one per version.
 	Packages []Package
+	// MCPServers are sorted by name, then by the other fields in order.
+	MCPServers []MCPServer
 	// Errors are the files that were skipped, in the order the walk met them.
 	Errors []FileError
 }
@@ -102,15 +105,16 @@ var (
 	// extractor's own message isn't kept, because it can quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
-	// in a way the scan can't follow. Those it could follow are reported.
-	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
+	// or MCP servers in a way the scan can't follow. Those it could follow are
+	// reported.
+	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify")
 	// ErrExtractorPanic means an extractor crashed on a file. The scan
 	// recovers so that one crafted file can't stop protection.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
 // Scan walks root and returns every package its lockfiles, installed package
-// directories and editors list. Files it can't read or parse are reported in
+// directories and editors list, and every MCP server its AI tools do. Files it can't read or parse are reported in
 // Result.Errors and skipped. It returns an error only if the walk itself
 // fails, such as when ctx is done.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
@@ -122,7 +126,13 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors()))
+	servers := mcpServers{}
+	res, err := scan(ctx, root, append(slices.Concat(npm, pypi, extensionExtractors()), mcpExtractor(servers)))
+	if err != nil {
+		return nil, err
+	}
+	res.MCPServers = servers.sorted()
+	return res, nil
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
@@ -141,9 +151,13 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		// Symlinks aren't followed: whatever they point to inside the root
 		// is reached by the walk itself. Directories, FIFOs, sockets and
 		// devices hold no packages, but the name of an extension's folder,
-		// or of a link to one, says what it is.
+		// or of a link to one, says what it is. So does the name of a link to
+		// an MCP configuration, which is read through the link.
 		for _, p := range namedByFolder(path) {
 			s.add(p, path)
+		}
+		for _, config := range linkedMCPConfigs(path, d) {
+			s.scanLinked(ctx, config, d)
 		}
 		return nil
 	})
@@ -189,6 +203,15 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 		for _, p := range pkgs {
 			s.add(p, path)
 		}
+	}
+}
+
+// scanLinked is scanFile for a file that is behind the link d, if it exists.
+func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry) {
+	before := len(s.errors)
+	s.scanFile(ctx, path, d)
+	if len(s.errors) > before && errors.Is(s.errors[before], fs.ErrNotExist) {
+		s.errors = s.errors[:before]
 	}
 }
 

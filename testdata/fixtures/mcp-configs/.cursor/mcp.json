@@ -1,0 +1,12 @@
+// Cursor reads comments and trailing commas.
+{
+  "mcpServers": {
+    "browser": {
+      "command": "node", // the "command" of a local server
+      "args": ["/opt/fake-tools/browser.js"],
+      "envFile": "/home/fake-user/.env",
+    },
+    /* A token in the path, as some hosted servers use. */
+    "zap": { "url": "https://user:FAKE-basic-password-0000@hooks.example.com:8443/s/FAKE-url-path-token-0000/mcp" },
+  },
+}

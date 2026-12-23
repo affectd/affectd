@@ -2,13 +2,19 @@ package inventory
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/google/osv-scalibr/extractor/filesystem"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/poetrylock"
@@ -279,6 +285,141 @@ func FuzzCheckTOML(f *testing.F) {
 		}
 		if checkTOML(append(slices.Clip(data), nested...)) == nil {
 			t.Errorf("checkTOML misses a nested value after %q", data)
+		}
+	})
+}
+
+// mcpFuzzFiles are files that the MCP extractor reads, one of each kind that
+// it treats differently.
+var mcpFuzzFiles = []string{".cursor/mcp.json", ".claude.json", ".mcp.json"}
+
+// extractMCP runs the MCP extractor on data as the scanner does, but without
+// writing a file, which would leave the fuzzer time for little else.
+func extractMCP(t *testing.T, name string, data []byte) (mcpServers, error) {
+	t.Helper()
+	info, err := fs.Stat(fstest.MapFS{name: {Data: data}}, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := mcpServers{}
+	_, err = runExtract(t.Context(), mcpConfig{found}, &filesystem.ScanInput{Path: name, Info: info, Reader: bytes.NewReader(data)})
+	return found, err
+}
+
+// FuzzExtractMCP feeds attacker-written bytes to the MCP extractor. Whatever
+// the bytes, it must finish, keep nothing of a command or a URL but what is
+// known to be safe, and fail only with the scanner's own errors. If the file is
+// plain JSON, a simple reader of it must find servers of the same names.
+func FuzzExtractMCP(f *testing.F) {
+	for i, file := range []string{".cursor/mcp.json", ".claude.json", "projects/shop/.mcp.json"} {
+		b, err := os.ReadFile(filepath.Join(mcpFixture, filepath.FromSlash(file)))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(uint8(i), b)
+	}
+	for _, config := range []string{
+		"", "[", "{//\r\n}", "{/*", `{"a":[1,],}`, `{"mcpServers":{"a":1,"a":{"url":"https:\\\\b@c:1/d"},"":{"command":"a b"}}}`,
+		"{\"mcpServers\":{\"\xff\":{\"command\":\"\\ud800\"}}}", `{"mcpServers":{},"mcpServers":[]}`,
+	} {
+		f.Add(uint8(0), []byte(config))
+	}
+	// ErrExtractorPanic isn't here, so a panic is a finding.
+	allowed := map[string]bool{}
+	for _, sentinel := range []error{ErrUnparsable, ErrIncomplete} {
+		allowed[mcpConfig{}.Name()+": "+sentinel.Error()] = true
+	}
+	command := regexp.MustCompile(`^[^\s=:"'<>()\[\],;|&]*$`)
+	address := regexp.MustCompile(`^((https?|wss?)://[^/\\?#@\s]+|\$\{(env:)?\w+\}|…)?$`)
+	// What a kept command may hold besides that.
+	known := strings.NewReplacer("Program Files (x86)", "", "Program Files", "", "Application Support", "", "${env:", "")
+
+	f.Fuzz(func(t *testing.T, which uint8, data []byte) {
+		name := mcpFuzzFiles[int(which)%len(mcpFuzzFiles)]
+		servers, err := extractMCP(t, name, data)
+		names := map[string]bool{}
+		for s := range servers {
+			names[s.Name] = true
+			program := s.Command
+			if len(program) > 2 && program[1] == ':' {
+				program = program[2:] // a Windows drive
+			}
+			if s.Source != name || !command.MatchString(known.Replace(program)) || !address.MatchString(s.URL) {
+				t.Errorf("server %+q isn't from %q or keeps too much", s, name)
+			}
+		}
+		if err != nil && !allowed[err.Error()] {
+			t.Errorf("error %q is not exactly one of the scanner's own", err)
+		}
+		var config, want map[string]json.RawMessage
+		if name == mcpFuzzFiles[0] && json.Unmarshal(data, &config) == nil && json.Unmarshal(config["mcpServers"], &want) == nil {
+			if got, want := slices.Sorted(maps.Keys(names)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, want) {
+				t.Errorf("servers are called %q, want %q", got, want)
+			}
+		}
+	})
+}
+
+// FuzzMCPSecret puts a secret, with anything around it, everywhere that a
+// configuration can hold one. It must never get into the result or an error.
+func FuzzMCPSecret(f *testing.F) {
+	const secret = "FAKE-npm-token-0000"
+	for _, around := range [][2]string{
+		{"", ""}, {"Bearer ", ""}, {"--api-key=", ""}, {"--token ", " -y"}, {"-e KEY=", " image"},
+		{"postgres://user:", "@db.example.com/x"}, {"@", "@"}, {"/", "/"}, {"?key=", "#"}, {"\"", "\\"},
+		{"Program Files/", ""}, {"Application Support/", ""}, {"${A:-", ""}, {"\u00a0", "\u200b"}, {"\n", "\n"}, {"*/", "//"},
+	} {
+		f.Add(around[0], around[1])
+	}
+
+	f.Fuzz(func(t *testing.T, before, after string) {
+		value := before + secret + after
+		server := map[string]any{
+			"command":       "npx " + value,
+			"args":          []string{value, "--key=" + value, "--key", value},
+			"env":           map[string]string{"KEY": value, value: "x"},
+			"envFile":       value,
+			"headers":       map[string]string{"Authorization": value, value: "x"},
+			"headersHelper": value,
+			"auth":          map[string]string{"CLIENT_SECRET": value},
+			"url":           "https://mcp.example.com/" + value,
+			"serverUrl":     "https://mcp.example.com?key=" + value,
+			value:           value,
+		}
+		servers := map[string]any{
+			"every field":      server,
+			"value in command": map[string]string{"command": "KEY=" + value + " npx"},
+			"command is a list": map[string]any{
+				"command": []string{"npx", value},
+			},
+		}
+		// These end the user name and password, or the default value, so what
+		// follows isn't in the same place any more.
+		if !strings.ContainsAny(value, `/\?#`) {
+			servers["password"] = map[string]string{"url": "https://user:" + value + "@mcp.example.com/"}
+			// An "@" makes what is before it the user, and the secret the host.
+			if !strings.Contains(before, "@") {
+				servers["port"] = map[string]string{"url": "https://mcp.example.com:" + value + "/"}
+			}
+		}
+		if !strings.Contains(value, "}") {
+			servers["default"] = map[string]string{"command": "./x${KEY:-" + value + "}", "url": "https://a${KEY:-" + value + "}.example.com"}
+		}
+		config, err := json.Marshal(map[string]any{
+			"mcpServers": servers,
+			"projects":   map[string]any{"/p": map[string]any{"mcpServers": servers, "history": []string{value}}},
+			value:        value,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range mcpFuzzFiles {
+			for _, data := range [][]byte{config, append([]byte("// "+value+"\n"), config...), config[:len(config)*2/3]} {
+				found, err := extractMCP(t, file, data)
+				if out := fmt.Sprintf("%+v %v", found, err); strings.Contains(out, secret) {
+					t.Errorf("%s: the secret got out: %s", file, out)
+				}
+			}
 		}
 	})
 }

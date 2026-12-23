@@ -145,3 +145,74 @@ func TestInventoryPyPIHostile(t *testing.T) {
 		}
 	}
 }
+
+// The same tree must not lead the MCP extractor astray. Unlike the others it
+// reads links, so one that leaves the root is reported.
+func TestInventoryMCPHostile(t *testing.T) {
+	dir := t.TempDir()
+	h := fakemachine.AddHostile(t, dir, ".mcp.json",
+		[]byte(`{"mcpServers":{"outside-root":{"command":"npx"}}}`), maxMCPConfigSize+1)
+	if err := os.Symlink(filepath.Join("..", "fifo", ".mcp.json"), filepath.Join(dir, "escape-file", ".claude.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	res := scanDir(t, dir)
+
+	var want []MCPServer
+	wantErrs := map[string]error{
+		h.Oversized:                safeio.ErrTooLarge,
+		"escape-file/.mcp.json":    nil, // os.Root's error for this has no name
+		"escape-file/.claude.json": safeio.ErrNotRegular,
+	}
+	if os.Geteuid() == 0 {
+		// Root reads the unreadable directory anyway.
+		want = []MCPServer{{Name: "outside-root", Command: "npx", Source: h.Unreadable + "/.mcp.json"}}
+	} else {
+		wantErrs[h.Unreadable] = fs.ErrPermission
+	}
+	assertServers(t, res.MCPServers, want)
+	if len(res.Errors) != len(wantErrs) {
+		t.Errorf("Errors = %v, want %v", res.Errors, wantErrs)
+	}
+	for _, e := range res.Errors {
+		if want, ok := wantErrs[e.Path]; !ok || want != nil && !errors.Is(e, want) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
+// The walk doesn't follow links, but a config is often one into a dotfiles
+// folder, where nothing about the file's own name says what it is.
+func TestInventoryMCPLinks(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"dotfiles/cursor.json":              `{"mcpServers":{"file":{"command":"npx"}}}`,
+		"dotfiles/windsurf/mcp_config.json": `{"mcpServers":{"folder":{"command":"npx"}}}`,
+		"home/.codeium/x":                   "",
+		"home/a/.cursor/x":                  "",
+		"home/b/x":                          "",
+		"home/c/x":                          "",
+	})
+	for link, target := range map[string]string{
+		"home/a/.cursor/mcp.json": "../../../dotfiles/cursor.json",
+		"home/.codeium/windsurf":  "../../dotfiles/windsurf",
+		"home/b/.cursor":          "../../dotfiles", // holds no mcp.json
+		"home/c/.mcp.json":        "gone",
+		"home/c/.claude.json":     "../../../outside",
+	} {
+		if err := os.Symlink(filepath.FromSlash(target), filepath.Join(dir, filepath.FromSlash(link))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := scanDir(t, dir)
+
+	assertServers(t, res.MCPServers, []MCPServer{
+		{Name: "file", Command: "npx", Source: "home/a/.cursor/mcp.json"},
+		{Name: "folder", Command: "npx", Source: "home/.codeium/windsurf/mcp_config.json"},
+	})
+	// A link out of the root isn't followed, and that is reported.
+	if len(res.Errors) != 1 || res.Errors[0].Path != "home/c/.claude.json" {
+		t.Errorf("Errors = %v, want one for home/c/.claude.json", res.Errors)
+	}
+}
