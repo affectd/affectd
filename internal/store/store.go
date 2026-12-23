@@ -104,7 +104,7 @@ const (
 // rest of the report is in the threat data, under its ID.
 type Finding struct {
 	// Ecosystem, Name and Version are the installed package's, as in
-	// [inventory.Package].
+	// [inventory.Package], so Version is empty if it isn't known.
 	Ecosystem inventory.Ecosystem
 	Name      string
 	Version   string
@@ -282,6 +282,10 @@ func userVersion(ctx context.Context, q querier) (int, error) {
 // The last call wins, so of two scans that overlap, the one that ends last is
 // kept even if it started first. Each package needs at least one location, as
 // every package from a scan has.
+//
+// Never call it with the result of an [inventory.Scan] that returned an error,
+// such as one that couldn't read its root. An empty inventory would replace the
+// real one, and the next match would then drop every finding.
 func (s *Store) ReplaceInventory(ctx context.Context, packages []inventory.Package, servers []inventory.MCPServer) error {
 	return s.write(ctx, "replace the inventory", func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM package; DELETE FROM mcp_server"); err != nil {

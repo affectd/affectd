@@ -90,6 +90,8 @@ var (
 		{Ecosystem: inventory.NPM, Name: "cafe\u0301", Version: "1", Locations: []string{"x"}},
 		{Ecosystem: inventory.NPM, Name: "007", Version: "1e3", Locations: []string{"x"}},
 		{Ecosystem: inventory.PyPI, Name: "a", Version: "1.0.0", Locations: []string{"uv.lock"}},
+		// The version of one copy isn't known.
+		{Ecosystem: inventory.PyPI, Name: "a", Version: "", Locations: []string{"uv.lock"}},
 	}
 	testServers = []inventory.MCPServer{
 		{Name: "files", Command: "npx…", Source: ".claude.json"},
@@ -108,6 +110,10 @@ var (
 		{
 			Ecosystem: inventory.NPM, Name: "b", Version: "2.0.0",
 			Report: "MAL-2025-9999", Kind: Malicious, Source: "osv", Withdrawn: 1<<63 - 1,
+		},
+		{
+			Ecosystem: inventory.NPM, Name: "a", Version: "",
+			Report: "MAL-2025-1234", Kind: Malicious, Source: "osv",
 		},
 	}
 )
@@ -156,6 +162,50 @@ func TestStoreRoundTripScan(t *testing.T) {
 	s := openStore(t, t.TempDir())
 	replaceInventory(t, s, res.Packages, res.MCPServers)
 	assertStored(t, s, res.Packages, res.MCPServers, nil)
+}
+
+// A package whose version isn't known stays apart from the versions that are,
+// both readings of a server are kept, and the longest name and version that the
+// inventory allows aren't cut short.
+func TestStoreRoundTripUnclear(t *testing.T) {
+	longName, longVersion := strings.Repeat("n", 512), strings.Repeat("1", 256)
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"app/node_modules/left-pad/index.js": "",
+		"app/package-lock.json": `{"lockfileVersion": 3, "packages": {
+			"node_modules/left-pad": {"version": "1.3.0"},
+			"node_modules/` + longName + `": {"version": "` + longVersion + `"}}}`,
+		"app/.mcp.json": `{"mcpServers": {"files": {"command": "${BIN:-npx}"}}}`,
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := safeio.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close() //nolint:errcheck // read-only
+	res, err := inventory.Scan(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, t.TempDir())
+	replaceInventory(t, s, res.Packages, res.MCPServers)
+	assertStored(t, s,
+		[]inventory.Package{
+			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "", Locations: []string{"app/node_modules/left-pad"}},
+			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "1.3.0", Locations: []string{"app/package-lock.json"}},
+			{Ecosystem: inventory.NPM, Name: longName, Version: longVersion, Locations: []string{"app/package-lock.json"}},
+		},
+		[]inventory.MCPServer{
+			{Name: "files", Command: "${BIN}", Source: "app/.mcp.json"},
+			{Name: "files", Command: "npx", Source: "app/.mcp.json"},
+		}, nil)
 }
 
 // The matcher gets the stored inventory and the findings it is replacing.
