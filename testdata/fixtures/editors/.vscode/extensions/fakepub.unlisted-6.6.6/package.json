@@ -1,0 +1,6 @@
+{
+  "name": "unlisted",
+  "publisher": "fakepub",
+  "version": "6.6.6",
+  "engines": { "vscode": "^1.90.0" }
+}

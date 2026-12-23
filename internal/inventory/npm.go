@@ -117,16 +117,25 @@ func (installedManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 	if err := json.Unmarshal(b, &m); err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	var version string
-	if json.Unmarshal(m["version"], &version) != nil || version == "" {
+	version := stringField(m, "version")
+	if version == "" {
 		return scalibrinv.Inventory{}, errNoVersion
 	}
 	pkgs := []*extractor.Package{{Name: dirName, Version: version}}
-	var name string
-	if json.Unmarshal(m["name"], &name) == nil && name != "" && name != dirName {
+	if name := stringField(m, "name"); name != "" && name != dirName {
 		pkgs = append(pkgs, &extractor.Package{Name: name, Version: version})
 	}
 	return scalibrinv.Inventory{Packages: pkgs}, nil
+}
+
+// stringField returns the string at key in a JSON object, or "" if there is
+// none or it isn't a string.
+func stringField(object map[string]json.RawMessage, key string) string {
+	var s string
+	if json.Unmarshal(object[key], &s) != nil {
+		return ""
+	}
+	return s
 }
 
 // installedName returns the name of the installed package whose package.json

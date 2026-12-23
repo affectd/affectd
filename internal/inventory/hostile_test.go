@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -59,6 +60,45 @@ func TestInventoryNpmHostile(t *testing.T) {
 	}
 	if asRoot {
 		t.Log("running as root, so the unreadable directory was read; CI checks the refusal")
+	}
+}
+
+// The same tree inside an extension's folder must not lead the extension
+// extractors astray, and a manifest they refuse is still named by its folder.
+func TestInventoryExtensionsHostile(t *testing.T) {
+	const folder = ".vscode/extensions/fakepub.crafted-1.0.0"
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		".vscode/extensions/extensions.json": `[{"identifier":{"id":"fakepub.linked"},"version":"2.0.0","relativeLocation":"../../../../etc"}]`,
+	})
+	// AddHostile puts each trap one level down, as an extension's folder is.
+	h := fakemachine.AddHostile(t, filepath.Join(dir, ".vscode", "extensions"), "package.json",
+		[]byte(`{"publisher":"outside","name":"root","version":"6.6.6"}`), maxExtensionManifestSize+1)
+	if err := os.Rename(filepath.Join(dir, ".vscode", "extensions", filepath.Dir(h.Oversized)), filepath.Join(dir, folder)); err != nil {
+		t.Fatal(err)
+	}
+
+	res := scanDir(t, dir)
+
+	want := []Package{
+		{VSCode, "fakepub.crafted", "1.0.0", []string{folder + "/package.json"}},
+		{VSCode, "fakepub.linked", "2.0.0", []string{".vscode/extensions/extensions.json"}},
+	}
+	wantErrs := map[string]error{folder + "/package.json": safeio.ErrTooLarge}
+	if os.Geteuid() == 0 {
+		// Root reads the unreadable directory anyway.
+		want = append(want, Package{VSCode, "outside.root", "6.6.6", []string{".vscode/extensions/" + h.Unreadable + "/package.json"}})
+	} else {
+		wantErrs[".vscode/extensions/"+h.Unreadable] = fs.ErrPermission
+	}
+	assertPackages(t, res.Packages, want)
+	if len(res.Errors) != len(wantErrs) {
+		t.Errorf("Errors = %v, want %v", res.Errors, wantErrs)
+	}
+	for _, e := range res.Errors {
+		if want := wantErrs[e.Path]; want == nil || !errors.Is(e, want) {
+			t.Errorf("unexpected error %v", e)
+		}
 	}
 }
 

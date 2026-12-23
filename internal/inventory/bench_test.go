@@ -70,6 +70,42 @@ func writePythonProject(b *testing.B, dir string) {
 	fakemachine.WriteFiles(b, dir, files)
 }
 
+// writeExtensions writes the extensions of an editor with benchExtensions
+// installed, each with a manifest of about 60 KB.
+func writeExtensions(b *testing.B, dir string) {
+	b.Helper()
+	files := make(map[string]string, benchExtensions+1)
+	entries := make([]string, benchExtensions)
+	settings := strings.Repeat(`{"command":"ext.command","title":"A command that the extension adds"},`, 850)
+	for i := range entries {
+		id, version := fmt.Sprintf("publisher.extension-%d", i), fmt.Sprintf("1.%d.0", i%50)
+		entries[i] = fmt.Sprintf(`{"identifier":{"id":%q},"version":%q,"location":{"$mid":1,"path":"/home/fake-user/.vscode/extensions/%s-%s","scheme":"file"},"relativeLocation":"%s-%s","metadata":{"source":"gallery"}}`, id, version, id, version, id, version)
+		files[fmt.Sprintf(".vscode/extensions/%s-%s/package.json", id, version)] = fmt.Sprintf(`{"name":"extension-%d","publisher":"publisher","version":%q,"contributes":{"commands":[%s{}]}}`, i, version, settings)
+	}
+	files[".vscode/extensions/extensions.json"] = "[" + strings.Join(entries, ",") + "]"
+	fakemachine.WriteFiles(b, dir, files)
+}
+
+// benchExtensions is more than most developers have installed.
+const benchExtensions = 200
+
+// BenchmarkInventoryExtensions scans an editor's folder of benchExtensions.
+func BenchmarkInventoryExtensions(b *testing.B) {
+	dir := b.TempDir()
+	writeExtensions(b, dir)
+	root := openRoot(b, dir)
+	b.ReportAllocs()
+	for b.Loop() {
+		res, err := Scan(b.Context(), root)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(res.Packages) != benchExtensions || len(res.Errors) != 0 {
+			b.Fatalf("found %d extensions and %d errors, want %d and none", len(res.Packages), len(res.Errors), benchExtensions)
+		}
+	}
+}
+
 // BenchmarkInventoryPyPI scans a project of benchPackages installed packages.
 func BenchmarkInventoryPyPI(b *testing.B) {
 	dir := b.TempDir()

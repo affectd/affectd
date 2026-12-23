@@ -1,0 +1,6 @@
+{
+  "name": "theme",
+  "publisher": "fakepub",
+  "version": "5.1.0",
+  "engines": { "vscode": "^1.90.0" }
+}

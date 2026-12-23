@@ -178,6 +178,70 @@ func FuzzExtractPyPI(f *testing.F) {
 	})
 }
 
+// extensionFuzzFiles are the files the extension extractors read.
+var extensionFuzzFiles = []string{
+	".vscode/extensions/extensions.json",
+	".vscode/extensions/x.y-1.0.0-linux-x64/package.json",
+}
+
+// FuzzExtractExtensions does for the extension extractors what FuzzExtractNpm
+// does for npm's. It also checks that an extension is found under its folder's
+// name whatever its manifest holds.
+func FuzzExtractExtensions(f *testing.F) {
+	addExtensionSeeds(f)
+
+	exs := extensionExtractors()
+	// No size-limit error is expected: the fuzzer's inputs stay far below it.
+	allowed := map[string]bool{exs[0].Name() + ": " + ErrIncomplete.Error(): true}
+	for _, ex := range exs {
+		allowed[ex.Name()+": "+ErrUnparsable.Error()] = true
+	}
+
+	f.Fuzz(func(t *testing.T, which uint8, data []byte) {
+		name := extensionFuzzFiles[int(which)%len(extensionFuzzFiles)]
+		dir := t.TempDir()
+		fakemachine.WriteFiles(t, dir, map[string]string{name: string(data)})
+
+		res, err := scan(t.Context(), openRoot(t, dir), exs)
+		if err != nil {
+			t.Fatalf("scan error = %v", err)
+		}
+		for _, p := range res.Packages {
+			if p.Ecosystem != VSCode || p.Name == "" || p.Name != VSCode.normalize(p.Name) || p.Version == "" || !slices.Equal(p.Locations, []string{name}) {
+				t.Errorf("package %+v, want an extension with a normalised name and a version, found in %q", p, name)
+			}
+		}
+		for _, e := range res.Errors {
+			if !allowed[e.Err.Error()] {
+				t.Errorf("error %q is not exactly one of the scanner's own", e.Err)
+			}
+		}
+		if name == extensionFuzzFiles[1] && !slices.ContainsFunc(res.Packages, func(p Package) bool { return p.Name == "x.y" && p.Version == "1.0.0" }) {
+			t.Errorf("packages %+v don't include x.y 1.0.0, which the folder names", res.Packages)
+		}
+	})
+}
+
+// addExtensionSeeds seeds the fuzzer with a list and a manifest from the
+// fixture, and with broken ones.
+func addExtensionSeeds(f *testing.F) {
+	f.Helper()
+	editors := filepath.Join("..", "..", "testdata", "fixtures", "editors", ".vscode", "extensions")
+	for i, name := range []string{"extensions.json", "fakepub.formatter-1.2.3/package.json"} {
+		b, err := os.ReadFile(filepath.Join(editors, filepath.FromSlash(name)))
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(uint8(i), b)
+	}
+	for _, list := range []string{"", "[", "[]]", "[1,{}]", `[{"identifier":{"id":"A.b"},"version":"1"},`, `{"a":1}`} {
+		f.Add(uint8(0), []byte(list))
+	}
+	for _, manifest := range []string{"", "null", `{"name":1}`, `{"name":"İ","version":"1"}`} {
+		f.Add(uint8(1), []byte(manifest))
+	}
+}
+
 func assertInstalledX(t *testing.T, pkgs []Package) {
 	t.Helper()
 	if !slices.ContainsFunc(pkgs, func(p Package) bool { return p.Name == "x" && p.Version == "1.0" }) {

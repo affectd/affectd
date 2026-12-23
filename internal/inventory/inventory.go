@@ -1,15 +1,15 @@
 // Package inventory lists what is installed under a scan root: packages from
-// lockfiles and from installed package directories. It parses with
-// OSV-SCALIBR's extractors and reads every file through internal/safeio.
-// Each new ecosystem is another set of extractors here, never a special case
-// in matching.
+// lockfiles and from installed package directories, and editor extensions. It
+// parses with OSV-SCALIBR's extractors, or its own where those can miss a
+// package, and reads every file through internal/safeio. Each new ecosystem is
+// another set of extractors here, never a special case in matching.
 //
 // Everything it returns is attacker-written: names, versions and paths come
 // from scanned files. Strip control and invisible characters before display.
 // A package can also ship anything under its own node_modules, as bundled
-// dependencies do, or copy another Python package's metadata, so it can make
-// the scan report packages that aren't really installed: that causes false
-// alarms, never missed packages.
+// dependencies do, copy another Python package's metadata, or claim another
+// extension's name, so it can make the scan report packages that aren't really
+// installed: that causes false alarms, never missed packages.
 package inventory
 
 import (
@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/google/osv-scalibr/extractor/filesystem"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
@@ -37,23 +38,34 @@ const (
 	NPM Ecosystem = "npm"
 	// PyPI is the Python Package Index's ecosystem.
 	PyPI Ecosystem = "PyPI"
+	// VSCode is the ecosystem of extensions for VS Code and the editors built
+	// on it. It covers both the Visual Studio Marketplace and Open VSX, which
+	// OSV calls "VSCode:https://open-vsx.org", because nothing on disk records
+	// which of the two an extension came from.
+	VSCode Ecosystem = "VSCode"
 )
 
 // normalize returns the one spelling of a package's name that the ecosystem's
 // registry treats as equal to name. PyPI ignores case and doesn't tell "-",
-// "_" and "." apart; npm names are exact.
+// "_" and "." apart; editors ignore the case of an extension's ID; npm names
+// are exact.
 func (e Ecosystem) normalize(name string) string {
-	if e == PyPI {
+	switch e {
+	case PyPI:
 		return pypipurl.MakePackageURL(name, "").Name
+	case VSCode:
+		return strings.ToLower(name)
+	default:
+		return name
 	}
-	return name
 }
 
 // Package is one installed version of a package.
 type Package struct {
 	Ecosystem Ecosystem
 	// Name is normalised, so that every spelling the registry treats as one
-	// package is one Name: PyPI's Foo_Bar is foo-bar here.
+	// package is one Name: PyPI's Foo_Bar is foo-bar here. An extension's
+	// is its ID, publisher.name.
 	Name    string
 	Version string
 	// Locations are the files that list this version, relative to the scan
@@ -96,8 +108,8 @@ var (
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
-// Scan walks root and returns every package its lockfiles and installed
-// package directories list. Files it can't read or parse are reported in
+// Scan walks root and returns every package its lockfiles, installed package
+// directories and editors list. Files it can't read or parse are reported in
 // Result.Errors and skipped. It returns an error only if the walk itself
 // fails, such as when ctx is done.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
@@ -109,7 +121,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scan(ctx, root, append(npm, pypi...))
+	return scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors()))
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
