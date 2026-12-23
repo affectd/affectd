@@ -7,8 +7,9 @@
 // Everything it returns is attacker-written: names, versions and paths come
 // from scanned files. Strip control and invisible characters before display.
 // A package can also ship anything under its own node_modules, as bundled
-// dependencies do, so it can make the scan report packages that aren't really
-// installed: that causes false alarms, never missed packages.
+// dependencies do, or copy another Python package's metadata, so it can make
+// the scan report packages that aren't really installed: that causes false
+// alarms, never missed packages.
 package inventory
 
 import (
@@ -20,6 +21,9 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/google/osv-scalibr/extractor/filesystem"
+	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
+
 	"github.com/affectd/affectd/internal/safeio"
 )
 
@@ -27,15 +31,31 @@ import (
 // it, so the same name in two ecosystems stays two packages.
 type Ecosystem string
 
-// NPM is the npm registry's ecosystem, which yarn, pnpm and bun also install
-// from.
-const NPM Ecosystem = "npm"
+const (
+	// NPM is the npm registry's ecosystem, which yarn, pnpm and bun also
+	// install from.
+	NPM Ecosystem = "npm"
+	// PyPI is the Python Package Index's ecosystem.
+	PyPI Ecosystem = "PyPI"
+)
+
+// normalize returns the one spelling of a package's name that the ecosystem's
+// registry treats as equal to name. PyPI ignores case and doesn't tell "-",
+// "_" and "." apart; npm names are exact.
+func (e Ecosystem) normalize(name string) string {
+	if e == PyPI {
+		return pypipurl.MakePackageURL(name, "").Name
+	}
+	return name
+}
 
 // Package is one installed version of a package.
 type Package struct {
 	Ecosystem Ecosystem
-	Name      string
-	Version   string
+	// Name is normalised, so that every spelling the registry treats as one
+	// package is one Name: PyPI's Foo_Bar is foo-bar here.
+	Name    string
+	Version string
 	// Locations are the files that list this version, relative to the scan
 	// root with forward slashes, sorted. There is at least one.
 	Locations []string
@@ -78,11 +98,15 @@ var (
 // Result.Errors and skipped. It returns an error only if the walk itself
 // fails, such as when ctx is done.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
-	exs, err := npmExtractors()
+	npm, err := npmExtractors()
 	if err != nil {
 		return nil, err
 	}
-	return scan(ctx, root, exs)
+	pypi, err := pypiExtractors()
+	if err != nil {
+		return nil, err
+	}
+	return scan(ctx, root, append(npm, pypi...))
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
@@ -125,7 +149,8 @@ type scanner struct {
 
 // scanFile runs every extractor that wants the file at path.
 func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
-	api := fileAPI{path: path, d: d}
+	// An interface already, so that each extractor's call doesn't allocate one.
+	var api filesystem.FileAPI = fileAPI{path: path, d: d}
 	for _, ex := range s.extractors {
 		wanted, err := fileRequired(ex, api)
 		if err != nil {

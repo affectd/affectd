@@ -15,6 +15,7 @@ require github.com/google/osv-scalibr v0.5.4
 require (
 	deps.dev/util/maven v0.0.0-20261124225914-319c5d33029f // indirect
 	deps.dev/util/semver v0.0.0-20261124225914-319c5d33029f // indirect
+	github.com/BurntSushi/toml v1.6.0 // indirect
 	github.com/MakeNowJust/heredoc v1.0.0 // indirect
 	github.com/Velocidex/json v0.0.0-20220224052537-92f3c0326e5a // indirect
 	github.com/Velocidex/ordereddict v0.0.0-20230909174157-2aa49cc5d11d // indirect

@@ -1,11 +1,16 @@
 package inventory
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/google/osv-scalibr/extractor/filesystem"
+	"github.com/google/osv-scalibr/extractor/filesystem/language/python/poetrylock"
 
 	"github.com/affectd/affectd/internal/fakemachine"
 	"github.com/affectd/affectd/internal/safeio"
@@ -100,4 +105,112 @@ func addFuzzSeeds(f *testing.F) {
 	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"lockfileVersion":1,"dependencies":{"x":{"version":"npm:foo"}}}`))
 	// Over package-lock.json's limit, so safeio refuses it.
 	f.Add(fuzzName(f, "package-lock.json"), make([]byte, maxPackageLockSize+1))
+}
+
+// pypiFuzzFiles maps each file name the PyPI extractors read to the fixture
+// file that seeds it.
+var pypiFuzzFiles = []struct{ name, seed string }{
+	{"poetry.lock", "poetry-app/poetry.lock"},
+	{"pdm.lock", "pdm-app/pdm.lock"},
+	{"uv.lock", "uv-app/uv.lock"},
+	{"pylock.toml", "pylock-app/pylock.dev.toml"},
+	{"Pipfile.lock", "pipenv-app/Pipfile.lock"},
+	{"requirements.txt", "requirements.txt"},
+	{"x-1.0.dist-info/METADATA", venv + "claims_other_name-6.6.6.dist-info/METADATA"},
+	{"x.egg-info", venv + "distutils_file-0.8-py3.12.egg-info"},
+}
+
+func readSeed(f *testing.F, name string) []byte {
+	f.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "fixtures", "python-project", filepath.FromSlash(name)))
+	if err != nil {
+		f.Fatal(err)
+	}
+	return b
+}
+
+// FuzzExtractPyPI does for the PyPI extractors what FuzzExtractNpm does for
+// npm's. It also checks that names come out normalised and that an installed
+// package is found under its directory's name whatever its metadata holds.
+func FuzzExtractPyPI(f *testing.F) {
+	for i, file := range pypiFuzzFiles {
+		f.Add(uint8(i), readSeed(f, file.seed))
+	}
+	f.Add(uint8(5), []byte("\xff\xfes\x00i\x00x\x00=\x00=\x001\x00"))
+	f.Add(uint8(5), []byte("-r other.txt\nsix==1.0 \\\n --hash=x"))
+
+	exs, err := pypiExtractors()
+	if err != nil {
+		f.Fatal(err)
+	}
+	// None of these extractors is known to panic, so ErrExtractorPanic is a
+	// finding here, even though a scan survives it.
+	allowed := map[string]bool{}
+	for _, ex := range exs {
+		allowed[ex.Name()+": "+ErrUnparsable.Error()] = true
+	}
+
+	f.Fuzz(func(t *testing.T, which uint8, data []byte) {
+		name := pypiFuzzFiles[int(which)%len(pypiFuzzFiles)].name
+		dir := t.TempDir()
+		fakemachine.WriteFiles(t, dir, map[string]string{name: string(data)})
+
+		res, err := scan(t.Context(), openRoot(t, dir), exs)
+		if err != nil {
+			t.Fatalf("scan error = %v", err)
+		}
+		for _, p := range res.Packages {
+			if p.Ecosystem != PyPI || p.Name == "" || p.Name != PyPI.normalize(p.Name) || !slices.Equal(p.Locations, []string{name}) {
+				t.Errorf("package %+v, want a PyPI package with a normalised name, found in %q", p, name)
+			}
+		}
+		for _, e := range res.Errors {
+			if !allowed[e.Err.Error()] && !errors.Is(e, safeio.ErrTooLarge) {
+				t.Errorf("error %q is not exactly one of the scanner's own", e.Err)
+			}
+		}
+		if strings.HasSuffix(name, "METADATA") && len(data) <= maxMetadataSize {
+			assertInstalledX(t, res.Packages)
+		}
+	})
+}
+
+func assertInstalledX(t *testing.T, pkgs []Package) {
+	t.Helper()
+	if !slices.ContainsFunc(pkgs, func(p Package) bool { return p.Name == "x" && p.Version == "1.0" }) {
+		t.Errorf("packages %+v don't include x 1.0, which the directory names", pkgs)
+	}
+}
+
+// FuzzCheckTOML looks for a valid file that checkTOML reads differently from
+// the parser, such as by missing the end of a string. Whatever came before,
+// both must then see the nested value appended here, and checkTOML must
+// refuse it.
+func FuzzCheckTOML(f *testing.F) {
+	for _, file := range pypiFuzzFiles[:4] {
+		f.Add(readSeed(f, file.seed))
+	}
+	for _, seed := range []string{
+		`a = """x"""""`, `a = '''x'''''`, `a = "\\"`, `a = '\'`, `a = """\""""`, `a = ""`, "a = 1 # it's", "\ufeffa = 1",
+		`"a#b" = {"c]" = [1, "]"]}`, `["a.b".'c"']`, "a = [ # [\n]", "a = 1979-05-27 07:32:00",
+	} {
+		f.Add([]byte(seed))
+	}
+	parser, err := poetrylock.New(nil)
+	if err != nil {
+		f.Fatal(err)
+	}
+	nested := "\nzz = " + strings.Repeat("[", maxTOMLDepth+1)
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if checkTOML(data) != nil {
+			return // possibly too deep to parse without ending the process
+		}
+		if _, err := parser.Extract(t.Context(), &filesystem.ScanInput{Path: "poetry.lock", Reader: bytes.NewReader(data)}); err != nil {
+			return
+		}
+		if checkTOML(append(slices.Clip(data), nested...)) == nil {
+			t.Errorf("checkTOML misses a nested value after %q", data)
+		}
+	})
 }

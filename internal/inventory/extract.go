@@ -44,7 +44,7 @@ func (a fileAPI) Stat() (fs.FileInfo, error) { return a.d.Info() }
 
 // fileRequired asks ex whether it wants the file, turning a panic into
 // ErrExtractorPanic.
-func fileRequired(ex fileExtractor, api fileAPI) (wanted bool, err error) {
+func fileRequired(ex fileExtractor, api filesystem.FileAPI) (wanted bool, err error) {
 	defer func() {
 		if recover() != nil {
 			wanted, err = false, fmt.Errorf("%s: %w", ex.Name(), ErrExtractorPanic)
@@ -94,7 +94,7 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 		if p.Name == "" {
 			continue
 		}
-		pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: p.Name, Version: p.Version})
+		pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(p.Name), Version: p.Version})
 	}
 	return pkgs, err
 }

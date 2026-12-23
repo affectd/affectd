@@ -52,3 +52,37 @@ func BenchmarkInventoryNpm(b *testing.B) {
 		}
 	}
 }
+
+// writePythonProject writes a project with benchPackages installed packages,
+// each listed in uv.lock and installed in a virtual environment.
+func writePythonProject(b *testing.B, dir string) {
+	b.Helper()
+	files := make(map[string]string, benchPackages+1)
+	var lock strings.Builder
+	lock.WriteString("version = 1\nrequires-python = \">=3.12\"\n")
+	readme := strings.Repeat("A line of the package's README.\n", 100)
+	for i := range benchPackages {
+		name, version := fmt.Sprintf("pkg-%d", i), fmt.Sprintf("1.%d.0", i%50)
+		fmt.Fprintf(&lock, "\n[[package]]\nname = %q\nversion = %q\nsource = { registry = \"https://pypi.org/simple\" }\nwheels = [\n    { url = \"https://files.pythonhosted.org/packages/%s-%s-py3-none-any.whl\", hash = \"sha256:FAKE0000\", size = 1000 },\n]\n", name, version, name, version)
+		files[fmt.Sprintf(".venv/lib/python3.12/site-packages/pkg_%d-%s.dist-info/METADATA", i, version)] = fmt.Sprintf("Metadata-Version: 2.1\nName: %s\nVersion: %s\nRequires-Dist: six\n\n%s", name, version, readme)
+	}
+	files["uv.lock"] = lock.String()
+	fakemachine.WriteFiles(b, dir, files)
+}
+
+// BenchmarkInventoryPyPI scans a project of benchPackages installed packages.
+func BenchmarkInventoryPyPI(b *testing.B) {
+	dir := b.TempDir()
+	writePythonProject(b, dir)
+	root := openRoot(b, dir)
+	b.ReportAllocs()
+	for b.Loop() {
+		res, err := Scan(b.Context(), root)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(res.Packages) != benchPackages || len(res.Errors) != 0 {
+			b.Fatalf("found %d packages and %d errors, want %d and none", len(res.Packages), len(res.Errors), benchPackages)
+		}
+	}
+}
