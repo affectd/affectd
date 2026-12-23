@@ -48,6 +48,10 @@ func (ex ecosystemExtractor) namedBy(path string) []Package {
 		return nil
 	}
 	name, version := namer.nameFromPath(path)
+	name, version, _ = identity(&extractor.Package{Name: name, Version: version})
+	if name == "" {
+		return nil
+	}
 	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version}}
 }
 

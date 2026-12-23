@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,6 +183,22 @@ func TestInventoryCancelledDuringLastFile(t *testing.T) {
 	res, err := scan(ctx, openRoot(t, dir), exs)
 	if !errors.Is(err, context.Canceled) || res != nil {
 		t.Errorf("scan = %v, %v; want no result and context.Canceled", res, err)
+	}
+}
+
+// A package named by its path, because its file can't be read, follows the same
+// rules as one that a file lists.
+func TestInventoryNamedByPath(t *testing.T) {
+	pypi := ecosystemExtractor{fileExtractor: installedMetadata{}, ecosystem: PyPI}
+	for path, want := range map[string][]Package{
+		"Foo_Bar-1.0.dist-info/METADATA":           {{Ecosystem: PyPI, Name: "foo-bar", Version: "1.0"}},
+		"six-1:FAKE-token-0000.dist-info/METADATA": {{Ecosystem: PyPI, Name: "six"}},
+		"https:six-1.0.dist-info/METADATA":         nil,
+		".dist-info/METADATA":                      nil,
+	} {
+		if got := pypi.namedBy(path); !slices.EqualFunc(got, want, equalPackage) {
+			t.Errorf("namedBy(%q) = %+v, want %+v", path, got, want)
+		}
 	}
 }
 

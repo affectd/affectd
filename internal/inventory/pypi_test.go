@@ -176,6 +176,7 @@ func TestInventoryInstalledWithoutVersion(t *testing.T) {
 	}{
 		"Name: foo-bar\nVersion: 1.0\n":        {[]Package{{PyPI, "foo-bar", "1.0", []string{file}}}, nil},
 		"Name: foo-bar\n":                      {unknown, ErrUnparsable},
+		"Name: harmless\nVersion: 1.0\n":       {[]Package{unknown[0], {PyPI, "harmless", "1.0", []string{file}}}, nil},
 		strings.Repeat("x", maxMetadataSize+1): {unknown, safeio.ErrTooLarge},
 	} {
 		res := scanFile(t, file, metadata)
