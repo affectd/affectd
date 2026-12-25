@@ -11,7 +11,7 @@ Start with `git diff main...HEAD`, or the range you were given. Read the surroun
 
 Check these areas, most severe first:
 
-1. **Untrusted input.** Are scanned files, package metadata and threat-data fields read through `internal/safeio`, parsed safely and displayed as plain text? Could a crafted file cause code execution, escape the scan roots through a symlink, or exhaust memory? Is untrusted text logged as `slog` attributes rather than built into messages, so it can't forge log lines?
+1. **Untrusted input.** Are scanned files, package metadata and threat-data fields read through `internal/safeio`, parsed safely and displayed as plain text? Could a crafted file cause code execution, escape the scan roots through a symlink, or exhaust memory or time? Could it hide a package or a finding without an error being recorded? Is untrusted text logged as `slog` attributes rather than built into messages, so it can't forge log lines?
 2. **Secrets.** Does any code read, log, store or send a credential value? affectd records locations only; the one exception is the user-confirmed GitHub token revocation.
 3. **AI.** Can model output clear, downgrade or hide a finding, or reach a tool? Is the text sent to a model limited to the finding and official advisory text?
 4. **Network and privilege.** Is there a new network call, telemetry, a root or administrator requirement, or a listening socket other than the user-only local API?

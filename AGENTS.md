@@ -63,6 +63,7 @@ Each rule exists because breaking it would turn affectd into an attack vector.
 - Detection is deterministic. AI features may explain a finding or raise concern, but no code path may let a model clear, downgrade or hide a finding, because attackers now plant text aimed at AI tools.
 - Record where credentials live, never their values. The one exception is the user-confirmed GitHub token revocation in `internal/respond/`.
 - Treat every scanned file and every threat-data field as attacker-written: read it through `internal/safeio`, never execute or interpret it, and strip control and invisible Unicode characters before display.
+- Never drop or skip input silently. If a scan can't read, recognise or fully cover something, record a specific error. Limit the entries as well as the size of every file it parses.
 - The engine makes no network calls except the data-file fetcher in `internal/data/` and the user-configured AI provider client. No telemetry.
 - affectd runs as the logged-in user. Never require root or administrator rights.
 - Log with structured `slog` attributes, never by building a message from untrusted text, so attacker-written names can't forge log lines.
