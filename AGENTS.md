@@ -17,6 +17,8 @@ Rules for the macOS app, CI workflows, campaign packs and the API schema are in 
 
 ## Layout
 
+Not all of these exist yet; this is where each part goes when it's built.
+
 - `cmd/affectd/`: the single binary, both the command-line tool and the background service
 - `internal/inventory/`: wraps OSV-SCALIBR; new ecosystems are extractors here, never special cases in matching
 - `internal/match/`: matches the inventory against threat data; deterministic
@@ -32,11 +34,11 @@ Rules for the macOS app, CI workflows, campaign packs and the API schema are in 
 
 ## How we work
 
-- Choose the approach before writing code. For anything beyond a small fix, outline two or three genuinely different approaches (different algorithms, data structures or designs, not variations of one), compare them on correctness, speed and memory at affectd's scale, simplicity and security, and pick the best, saying why in one sentence. Then list the edge cases and failure paths it must handle, so nothing is left out. For changes across packages, write the plan down and get it approved before editing.
+- When a change involves a real design choice (an algorithm, a data structure, a format or a trust boundary), compare two or three genuinely different approaches on correctness, speed and memory at affectd's scale, simplicity and security, and say in one sentence why you picked one. Otherwise follow the existing pattern. Before writing code that reads untrusted input, list the edge cases and failure paths it must handle. For changes across packages, write the plan down and get it approved before editing.
 - Work on one roadmap feature at a time. A feature is done when its acceptance test exists and `make check` passes; only then set its `"passes"` to `true`. Never change a feature's description or acceptance criteria to make it pass.
 - Every detection change ships with a fixture in `testdata/fixtures/` that proves it fires, and stays quiet on `testdata/fixtures/clean/`.
 - Build the simplest solution that is complete and correct for every valid input, not just the test cases; tests verify correctness, they don't define the solution. Simplicity is about structure: never cut correctness, validation at trust boundaries, tests or the performance budgets to make code shorter. Don't add options, abstractions or dependencies the task didn't ask for.
-- Finish the whole task: no placeholders, TODOs, stubbed branches, mock implementations or quietly simplified versions. If the work is bigger than expected, say so and propose how to split it rather than cutting scope. Context is compacted automatically, so don't rush or stop early because a session is long; record progress and continue.
+- Finish the whole task: no placeholders, TODOs, stubbed branches, mock implementations or quietly simplified versions. If the work is bigger than expected, say so and propose how to split it rather than cutting scope.
 - When a requirement is ambiguous, or a choice is hard to reverse (data formats, the local API, dependencies, concurrency design), present the options with their trade-offs and ask before building.
 - If a test looks wrong, stop and explain why instead of changing it. Never delete, skip or loosen an existing test, or special-case inputs, to make a change pass; a passing test that proves nothing hides real bugs from users.
 - Measure before optimising, and show the `benchstat` result for any change that claims to be faster. Hot paths keep allocations low and stream large files rather than loading them whole.
