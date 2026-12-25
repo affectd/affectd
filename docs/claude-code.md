@@ -45,6 +45,8 @@ Fresh sessions lose nothing important here: the plan lives in the feature list a
 
 When you ask "is there a faster way?" and Claude finds one, you are adding the variety of ideas it lacked. PlanSearch (ICLR 2025) found that models keep producing similar ideas, that whether code succeeds is largely decided by the plan behind it, and that exploring genuinely different plans before coding lifted Claude 3.5 Sonnet from 41.4% to 77% on LiveCodeBench. Current models plan well without being told, so `AGENTS.md` and `/feature` ask for a comparison only where there is a real design choice, such as an algorithm, a format or a trust boundary, and for the edge cases to be listed before writing code that reads untrusted input. Comparing plans is cheap; repeatedly rewriting finished code is costly and can degrade security. For core designs, also raise effort to high, as Anthropic advises when reasoning looks shallow.
 
+Plans are also only as good as the facts behind them. Claude can answer from training knowledge that is out of date, so `AGENTS.md` names what must be looked up and asks for the source. It isn't an "always search" rule: Anthropic found with Claude Haiku 5.5 that such a rule added needless searches without improving the answers.
+
 ## Balancing "too much" against "too little"
 
 | Risk | What guards against it |
