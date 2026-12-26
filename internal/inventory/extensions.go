@@ -70,7 +70,7 @@ func extensionExtractors() []ecosystemExtractor {
 // isExtensionsDir, it ignores case: on Windows and macOS the editor still
 // finds a folder that was renamed to another case.
 func isEditorFolder(dir string) bool {
-	return editorFolders[strings.ToLower(path.Base(dir))]
+	return editorFolders[toLower(path.Base(dir))]
 }
 
 // isExtensionsDir reports whether an editor installs extensions into dir.

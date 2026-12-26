@@ -105,9 +105,9 @@ var mcpConfigFiles = []string{
 	".devin/config.local.json",
 }
 
-// endsInPath reports whether the last elements of the slash-separated path p
-// are those of end. It ignores case, because Windows and macOS do when a tool
-// opens its file.
+// endsInPath reports whether the last elements of p, a slash-separated path
+// from toLower, are those of end. It ignores case, because Windows and macOS do
+// when a tool opens its file.
 func endsInPath(p, end string) bool {
 	for ; end != "."; p, end = path.Dir(p), path.Dir(end) {
 		if !strings.EqualFold(path.Base(p), path.Base(end)) {
@@ -128,10 +128,11 @@ func linkedMCPConfigs(p string) []string {
 	// A link in bin is to a program. Claude Code's installer makes an absolute
 	// one, bin/claude, on every machine.
 	inBin := strings.EqualFold(path.Base(path.Dir(p)), "bin")
+	lower := toLower(p)
 	var configs []string
 	for _, file := range mcpConfigFiles {
 		for end := file; end != "."; end = path.Dir(end) {
-			if endsInPath(p, end) && (end == file || !inBin) {
+			if endsInPath(lower, end) && (end == file || !inBin) {
 				configs = append(configs, p+file[len(end):])
 			}
 		}
@@ -208,7 +209,7 @@ func (l *mcpLinks) target(info fs.FileInfo) *mcpLinkTarget {
 func (mcpConfig) Name() string { return "affectd/mcp-config" }
 
 func (m mcpConfig) FileRequired(api filesystem.FileAPI) bool {
-	p := api.Path()
+	p := toLower(api.Path())
 	// The walk asks this about every file, and few get past the first check.
 	if !strings.EqualFold(path.Ext(p), ".json") ||
 		!slices.ContainsFunc(mcpConfigFiles, func(file string) bool { return endsInPath(p, file) }) {

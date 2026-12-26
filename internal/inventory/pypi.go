@@ -263,7 +263,7 @@ func (requirementsFile) FileRequired(api filesystem.FileAPI) bool {
 func isRequirements(p string) bool {
 	// On a disk that ignores case, pip opens Requirements.txt when it is asked
 	// for requirements.txt.
-	lower := strings.ToLower(p)
+	lower := toLower(p)
 	return path.Ext(lower) == ".txt" && !insideInstalled(p) &&
 		(strings.Contains(path.Base(lower), "requirements") || path.Base(path.Dir(lower)) == "requirements")
 }

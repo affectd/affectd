@@ -216,20 +216,23 @@ func TestInventoryExtensionPlaces(t *testing.T) {
 // On Windows and macOS the editor still finds its folders after a change of
 // case, so renaming one mustn't hide what is in it.
 func TestInventoryExtensionFolderCase(t *testing.T) {
-	const (
-		list     = ".VSCode/Extensions/Extensions.JSON"
-		folder   = ".VSCode/Extensions/pub.ext-1.0.0"
-		manifest = folder + "/package.json"
-	)
-	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{
-		list:     `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
-		manifest: `{"publisher":"pub","name":"ext","version":"1.0.0"}`,
-	})
-	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, []Package{{VSCode, "pub.ext", "1.0.0", []string{list, folder, manifest}}})
-	if len(res.Errors) != 0 {
-		t.Errorf("Errors = %v, want none", res.Errors)
+	for _, extensions := range []string{
+		".VSCode/Extensions",
+		".v\u017fcode/exten\u017fions", // macOS also takes the long s for an s
+	} {
+		list := extensions + "/Extensions.JSON"
+		folder := extensions + "/pub.ext-1.0.0"
+		manifest := folder + "/package.json"
+		dir := t.TempDir()
+		fakemachine.WriteFiles(t, dir, map[string]string{
+			list:     `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
+			manifest: `{"publisher":"pub","name":"ext","version":"1.0.0"}`,
+		})
+		res := scanDir(t, dir)
+		assertPackages(t, res.Packages, []Package{{VSCode, "pub.ext", "1.0.0", []string{list, folder, manifest}}})
+		if len(res.Errors) != 0 {
+			t.Errorf("Errors = %v, want none", res.Errors)
+		}
 	}
 }
 

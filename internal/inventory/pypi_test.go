@@ -218,6 +218,8 @@ func TestInventoryPyPIFileNameCase(t *testing.T) {
 		"PDM.lock":                            "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
 		"UV.LOCK":                             "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
 		"PyLock.toml":                         "[[packages]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"Pip\ufb01le.lock":                    `{"default":{"six":{"version":"==1.16.0"}}}`, // macOS takes the ligature "\ufb01" for "fi"
+		"requirement\u017f.txt":               "six==1.16.0\n",
 		"pipfile.lock":                        `{"default":{"six":{"version":"==1.16.0"}}}`,
 		"Site-Packages/six-1.16.0-py3.12.egg": "not opened",
 	} {
