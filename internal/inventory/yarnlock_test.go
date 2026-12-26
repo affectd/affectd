@@ -38,11 +38,14 @@ func TestInventoryYarnNames(t *testing.T) {
 		// yarn 1 takes the text as a package, and yarn 2 as a tag.
 		{"alias without a range", lock, "\"safe@npm:evil\":\n" + v1, pkgs("evil", "safe"), nil},
 		{"scoped alias without a range", lock, "\"safe@npm:@scope/evil\":\n" + v1, pkgs("@scope/evil", "safe"), nil},
+		{"alias of a name that starts with a digit", lock, "\"safe@npm:7zip-evil\":\n" + v1, pkgs("7zip-evil", "safe"), nil},
+		{"alias of a name like a version", lock, "\"safe@npm:1.0.0-evil\":\n" + v1, pkgs("1.0.0-evil", "safe"), nil},
+		{"alias with an empty range", lock, "\"safe@npm:evil@\":\n" + v1, pkgs("evil", "safe"), nil},
 		{"tag without a resolution", lock, "\"evil@npm:latest\":\n  version: 6.6.6\n", pkgs("evil", "latest"), nil},
 		// yarn 1 ignores a resolution, but can't read a version without quotes.
 		{"alias without a range but with a resolution", lock, "\"safe@npm:evil\":\n  version \"6.6.6\"\n  resolution \"safe@npm:6.6.6\"\n", pkgs("evil", "safe"), nil},
 		{"word as the version", lock, "\"safe@npm:evil\":\n  version: v6\n  resolution: \"safe@npm:v6\"\n",
-			[]Package{{Ecosystem: NPM, Name: "evil", Version: "v6"}, {Ecosystem: NPM, Name: "safe", Version: "v6"}}, nil},
+			[]Package{{Ecosystem: NPM, Name: "evil", Version: "6"}, {Ecosystem: NPM, Name: "safe", Version: "6"}}, nil},
 		{"alias in yarn's own registry", lock, "\"safe@yarn:evil@^6.0.0\":\n" + v1, pkgs("evil"), nil},
 		{"alias in yarn's own registry without a range", lock, "\"safe@yarn:evil\":\n" + v1, pkgs("evil", "safe"), nil},
 		{"range without a resolution", lock, "\"evil@npm:^6.0.0\":\n" + v1, pkgs("evil"), nil},
@@ -57,6 +60,13 @@ func TestInventoryYarnNames(t *testing.T) {
 		{"long line", lock, "# " + strings.Repeat("x", 70<<10) + "\nevil@^6.0.0:\n" + v1, pkgs("evil"), nil},
 		{"project itself", lock, "__metadata:\n  version: 8\n  cacheKey: 10\n\n\"app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n  dependencies:\n    evil: \"npm:^6.0.0\"\n  languageName: unknown\n  linkType: soft\n\n" +
 			"\"evil@npm:^6.0.0\":\n" + berry + "  bin:\n    evil: ./bin.js\n  conditions: (os=linux | os=darwin) & cpu=x64\n  checksum: 10/0000\n  languageName: node\n  linkType: hard\n", pkgs("evil"), nil},
+		// yarn 1 takes any range that the package.json has too.
+		{"range that is the project's in yarn 2", lock, "\"evil@workspace:.\":\n" + v1, pkgs("evil"), nil},
+		{"project's range and resolution in yarn 1", lock, "\"evil@workspace:.\":\n  resolution \"evil@workspace:.\"\n" + v1, pkgs("evil"), nil},
+		{"project's range with another resolution", lock, "\"safe@workspace:.\":\n" + berry, pkgs("evil", "safe"), nil},
+		{"patch of another package", lock, "\"safe@patch:evil@npm%3A6.6.6#./p.patch\":\n  version: 6.6.6\n  resolution: \"safe@patch:evil@npm%3A6.6.6#./p.patch::version=6.6.6&hash=0000\"\n", pkgs("evil", "safe"), nil},
+		{"patch of a scoped package", lock, "\"safe@patch:@s/evil@npm%3A6.6.6#./p.patch\":\n  version: 6.6.6\n  resolution: \"safe@patch:%40s%2Fevil@npm%3A6.6.6#./p.patch::version=6.6.6\"\n", pkgs("@s/evil", "safe"), nil},
+		{"address of the archive", lock, "\"evil@npm:^6.0.0\":\n  version: 6.6.6\n  resolution: \"evil@npm:6.6.6::__archiveUrl=https%3A%2F%2Fexample.com%2Fevil.tgz\"\n", pkgs("evil"), nil},
 		{"package that claims to be the project", lock, "\"evil@npm:^6.0.0\":\n  version: 6.6.6\n  resolution: \"app@workspace:.\"\n", pkgs("evil"), nil},
 	})
 }
@@ -90,6 +100,10 @@ func TestInventoryYarnForm(t *testing.T) {
 		{"field after a colon", lock, ok + "  conditions: x name evil\n", []Package{okPkg}, ErrIncomplete},
 		{"field after a number", lock, ok + "  integrity 1name:evil\n", []Package{okPkg}, ErrIncomplete},
 		{"quoted field after a number", lock, ok + "  integrity 1name\"evil\"\n", []Package{okPkg}, ErrIncomplete},
+		{"project indented further", lock, ok + "\"evil@workspace:.\":\n    version: 6.6.6\n    resolution: \"evil@npm:6.6.6\"\n", evil(""), ErrIncomplete},
+		// yarn 2 and later install the version in the resolution.
+		{"another version in the resolution", lock, "\"evil@npm:*\":\n  version: 1.0.0\n  resolution: \"evil@npm:6.6.6\"\n",
+			[]Package{{Ecosystem: NPM, Name: "evil", Version: "1.0.0"}, {Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}, nil},
 		{"bare carriage return", lock, "# x\revil@^6.0.0:\r  version \"6.6.6\"\n" + ok, nil, ErrUnparsable},
 		{"text after the version", lock, ok + "evil@^6.0.0:\n  version \"6.6.6\" x\n", evil(""), ErrIncomplete},
 		{"version that isn't one", lock, ok + "evil@^6.0.0:\n  version \"6.6.6 x\"\n", evil(""), ErrIncomplete},

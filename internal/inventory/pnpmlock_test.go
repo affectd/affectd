@@ -10,7 +10,7 @@ import (
 
 const (
 	pnpmFile = "pnpm-lock.yaml"
-	pnpmV9   = "lockfileVersion: '9.0'\n\npackages:\n\n"
+	pnpmV9   = "lockfileVersion: '9.0'\n\nsnapshots: {}\n\npackages:\n\n" // pnpm 9 always writes "snapshots"
 	pnpmV6   = "lockfileVersion: '6.0'\n\npackages:\n\n"
 	pnpmV5   = "lockfileVersion: 5.4\n\npackages:\n\n"
 	pnpmBody = "    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n"
@@ -82,6 +82,13 @@ func TestInventoryPnpmFields(t *testing.T) {
 	runNpmFileTests(t, []npmFileTest{
 		{"another name", pnpmFile, pnpmV9 + "  evil@6.6.6:\n    name: safe\n" + pnpmBody, []Package{pkg("evil", "6.6.6"), pkg("safe", "6.6.6")}, nil},
 		{"another name for an address", pnpmFile, pnpmV9 + "  evil@https://example.com/x.tgz:\n    name: safe\n    version: 6.6.6\n", []Package{pkg("evil", ""), pkg("safe", "6.6.6")}, nil},
+		// Without "snapshots", pnpm 9 takes the first character of a key for a "/".
+		{"no snapshots", pnpmFile, pnpmV6 + "  xevil@6.6.6:\n" + pnpmBody, []Package{pkg("xevil", "6.6.6")}, ErrIncomplete},
+		{"empty snapshots", pnpmFile, pnpmV6 + "  xevil@6.6.6:\n" + pnpmBody + "snapshots:\n", []Package{pkg("xevil", "6.6.6")}, ErrIncomplete},
+		{"snapshots of another document", pnpmFile, pnpmV9 + "  ok@1.0.0: {}\n---\n" + pnpmV6 + "  xevil@6.6.6:\n" + pnpmBody, []Package{pkg("ok", "1.0.0"), pkg("xevil", "6.6.6")}, ErrIncomplete},
+		{"no snapshots in the first document", pnpmFile, pnpmV6 + "  xevil@6.6.6: {}\n---\n" + pnpmV9 + "  ok@1.0.0: {}\n", []Package{pkg("ok", "1.0.0"), pkg("xevil", "6.6.6")}, ErrIncomplete},
+		{"space before the colon", pnpmFile, pnpmV9 + "  evil@6.6.6 :\n" + pnpmBody, []Package{pkg("evil", "6.6.6")}, nil},
+		{"build metadata", pnpmFile, pnpmV9 + "  evil@6.6.6+x:\n" + pnpmBody, []Package{pkg("evil", "6.6.6")}, nil},
 		{"another name for a path", pnpmFile, pnpmV9 + "  evil@user/repo:\n    name: safe\n    version: 1.0.0\n", []Package{pkg("evil", ""), pkg("safe", "1.0.0")}, nil},
 		{"another version", pnpmFile, pnpmV9 + "  evil@6.6.6:\n    version: 1.0.0\n" + pnpmBody, []Package{pkg("evil", "1.0.0"), pkg("evil", "6.6.6")}, nil},
 		{"quoted values", pnpmFile, pnpmV6 + "  file:x:\n    name: '@scope/evil'\n    version: \"6.6.6\"\n", []Package{pkg("@scope/evil", "6.6.6")}, nil},

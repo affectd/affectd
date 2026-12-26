@@ -51,7 +51,7 @@ func TestInventoryNpmByteOrderMark(t *testing.T) {
 	runNpmFileTests(t, []npmFileTest{
 		{"installed manifest", "node_modules/evil/package.json", bom + `{"name":"evil","version":"6.6.6"}`, evil, nil},
 		{"package-lock", "package-lock.json", bom + `{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"6.6.6"}}}`, evil, nil},
-		{"pnpm", "pnpm-lock.yaml", bom + "lockfileVersion: '9.0'\npackages:\n  evil@6.6.6: {}\n", evil, nil},
+		{"pnpm", "pnpm-lock.yaml", bom + "lockfileVersion: '9.0'\nsnapshots: {}\npackages:\n  evil@6.6.6: {}\n", evil, nil},
 		{"yarn", "yarn.lock", bom + "# yarn lockfile v1\n\nevil@^6.0.0:\n  version \"6.6.6\"\n", evil, nil},
 		{"yarn without a comment", "yarn.lock", bom + "evil@^6.0.0:\n  version \"6.6.6\"\n", evil, nil},
 		{"bun", "bun.lock", bom + `{"lockfileVersion":1,"packages":{"evil":["evil@6.6.6"]}}`, evil, nil},
@@ -68,7 +68,7 @@ func TestInventoryNpmFileNameCase(t *testing.T) {
 		{"node_modules", "Node_Modules/evil/package.json", `{"name":"evil","version":"6.6.6"}`, evil, nil},
 		{"package-lock", "Package-Lock.json", `{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"6.6.6"}}}`, evil, nil},
 		{"npm-shrinkwrap", "NPM-shrinkwrap.json", `{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"6.6.6"}}}`, evil, nil},
-		{"pnpm", "PNPM-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  evil@6.6.6: {}\n", evil, nil},
+		{"pnpm", "PNPM-lock.yaml", "lockfileVersion: '9.0'\nsnapshots: {}\npackages:\n  evil@6.6.6: {}\n", evil, nil},
 		{"yarn", "Yarn.lock", "evil@^6.0.0:\n  version \"6.6.6\"\n", evil, nil},
 		{"bun", "Bun.lock", `{"lockfileVersion":1,"packages":{"evil":["evil@6.6.6"]}}`, evil, nil},
 		// macOS also takes the long s for an s, and the Kelvin sign for a k.
@@ -86,7 +86,7 @@ func TestInventoryNpmDependencyLockfile(t *testing.T) {
 	fakemachine.WriteFiles(t, dir, map[string]string{
 		"Node_Modules/host/package.json":            `{"name":"host","version":"1.0.0"}`,
 		"Node_Modules/host/package-lock.json":       `{"lockfileVersion":3,"packages":{"node_modules/other":{"version":"6.6.6"}}}`,
-		"Node_Modules/host/pnpm-lock.yaml":          "lockfileVersion: '9.0'\npackages:\n  other@6.6.6: {}\n",
+		"Node_Modules/host/pnpm-lock.yaml":          "lockfileVersion: '9.0'\nsnapshots: {}\npackages:\n  other@6.6.6: {}\n",
 		"Node_Modules/host/yarn.lock":               "other@^6.0.0:\n  version \"6.6.6\"\n",
 		"Node_Modules/host/bun.lock":                `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
 		"other/node_module\u017f/host/package.json": `{"name":"host","version":"1.0.0"}`,
@@ -126,7 +126,7 @@ func TestInventoryNpmURLCredentials(t *testing.T) {
 		{"package-lock v1", "package-lock.json", `{"lockfileVersion":1,"dependencies":{"priv":{"version":"` + url + `.tgz"}}}`, priv, nil},
 		{"package-lock v3", "package-lock.json", `{"lockfileVersion":3,"packages":{"node_modules/priv":{"version":"1.0.0","resolved":"` + url + `.tgz"}}}`,
 			[]Package{{Ecosystem: NPM, Name: "priv", Version: "1.0.0"}}, nil},
-		{"pnpm", "pnpm-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  priv@git+" + url + ".git#abc:\n    resolution: {type: git}\n", priv, nil},
+		{"pnpm", "pnpm-lock.yaml", "lockfileVersion: '9.0'\nsnapshots: {}\npackages:\n  priv@git+" + url + ".git#abc:\n    resolution: {type: git}\n", priv, nil},
 		{"yarn named", "yarn.lock", "\"priv@" + url + ".tgz\":\n  version \"1.0.0\"\n  resolved \"" + url + ".tgz\"\n",
 			[]Package{{Ecosystem: NPM, Name: "priv", Version: "1.0.0"}}, nil},
 		{"yarn without a name", "yarn.lock", "\"" + url + ".tgz\":\n  version \"1.0.0\"\n\nok@^1.0.0:\n  version \"1.0.0\"\n",
@@ -263,8 +263,21 @@ func TestInventoryNpmLockfileAlias(t *testing.T) {
 		{"empty version", lock, v1("npm:evil@"), nil, ErrUnparsable},
 		{"nested", lock, `{"dependencies":{"a":{"version":"1.0.0","dependencies":{"safe":{"version":"Npm:evil@6.6.6"}}}}}`, nil, ErrUnparsable},
 		{"v3", lock, `{"packages":{"node_modules/safe":{"version":"npm:evil@6.6.6"}}}`, nil, ErrUnparsable},
+		{"space in front", lock, v1(" npm:evil@6.6.6"), nil, ErrUnparsable},
+		{"in resolved", lock, `{"packages":{"node_modules/safe":{"version":"1.0.0","resolved":"npm:evil@6.6.6"}}}`, nil, ErrUnparsable},
+		{"in resolved in v1", lock, `{"dependencies":{"safe":{"version":"1.0.0","resolved":"npm:evil@6.6.6"}}}`, nil, ErrUnparsable},
 		{"address with a path", lock, `{"packages":{"node_modules/priv":{"version":"FAKE-user/priv"}}}`, []Package{{Ecosystem: NPM, Name: "priv"}}, nil},
 	})
+}
+
+// npm installs the clean form of a version, whatever the lockfile has.
+func TestInventoryNpmLockfileVersionCleaned(t *testing.T) {
+	for _, version := range []string{"v6.6.6", " 6.6.6", "=6.6.6", "6.6.6+x"} {
+		runNpmFileTests(t, []npmFileTest{
+			{"v1 " + version, "package-lock.json", `{"dependencies":{"evil":{"version":"` + version + `"}}}`, []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}, nil},
+			{"v3 " + version, "package-lock.json", `{"packages":{"node_modules/evil":{"version":"` + version + `"}}}`, []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}, nil},
+		})
+	}
 }
 
 // A version 2 lockfile lists every package twice: npm 7 and later read

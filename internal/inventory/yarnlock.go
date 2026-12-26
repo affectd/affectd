@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,6 +45,7 @@ type yarnReader struct {
 type yarnEntry struct {
 	names   []string // the packages that the ranges ask for
 	aliases []string // other names that they are installed under
+	project []string // names with the range that later versions give the project
 	// tags are what follows "npm:" where that isn't a name with a range. yarn 1
 	// takes it as a name and later versions as a range or a tag of the package
 	// before it.
@@ -112,6 +114,9 @@ func yarnText(s string) (text, rest string, ok bool) {
 	return quotedText(s)
 }
 
+// projectRange is the range of the project itself.
+const projectRange = "workspace:."
+
 // addRange adds the package that spec, such as "evil@^6.0.0" or
 // "safe@npm:evil@^6.0.0", asks for. It reports whether spec is one that yarn
 // writes.
@@ -125,7 +130,9 @@ func (e *yarnEntry) addRange(spec string) bool {
 	}
 	registry, target, ok := strings.Cut(wanted, ":")
 	if !ok || registry != "npm" && registry != "yarn" { // yarn 1 has both
-		if wanted != "workspace:." { // the project itself
+		if wanted == projectRange {
+			e.project = appendNew(e.project, name)
+		} else {
 			e.names = appendNew(e.names, name)
 		}
 		return true
@@ -135,7 +142,7 @@ func (e *yarnEntry) addRange(spec string) bool {
 	installed, wanted := splitSpec(target)
 	if wanted == "" {
 		e.names = appendNew(e.names, name)
-		e.tags = appendNew(e.tags, target)
+		e.tags = appendNew(e.tags, installed)
 		return written
 	}
 	e.names = appendNew(e.names, installed)
@@ -208,13 +215,10 @@ func (r *yarnReader) endEntry() {
 	if e == nil {
 		return
 	}
-	names := e.names
-	if name, wanted := splitSpec(e.resolution); name != "" && wanted != "workspace:." {
-		names = append(names, name)
-	}
-	if e.resolution == "" || !e.notYarn1 { // yarn 1 has no resolution, and ignores one
+	names := slices.Concat(e.names, r.readResolution(e))
+	if e.resolution == "" || !e.notYarn1 {
 		for _, tag := range e.tags {
-			if startsName(tag) {
+			if npmName.MatchString(tag) {
 				names = append(names, tag)
 			}
 		}
@@ -235,8 +239,33 @@ func (r *yarnReader) endEntry() {
 	}
 }
 
-// startsName reports whether s starts as a package's name does, not as a range
-// such as "^1.0.0" or "2".
-func startsName(s string) bool {
-	return s != "" && (s[0] == '@' || 'a' <= s[0] && s[0] <= 'z' || 'A' <= s[0] && s[0] <= 'Z')
+// readResolution returns the names that e's resolution adds to those in its
+// ranges. If it gives another version than the field does, it adds that package.
+func (r *yarnReader) readResolution(e *yarnEntry) (names []string) {
+	name, resolved := splitSpec(e.resolution)
+	if resolved != projectRange || !e.notYarn1 { // yarn 1 ignores a resolution
+		names = append(names, e.project...)
+	}
+	if name != "" && resolved != projectRange {
+		names = append(names, name)
+	}
+	if patched, ok := strings.CutPrefix(resolved, "patch:"); ok {
+		source, _ := splitSpec(patched)
+		source, err := url.PathUnescape(source)
+		if err != nil {
+			r.incomplete = true
+		}
+		names = append(names, source)
+	}
+	if version, ok := strings.CutPrefix(resolved, "npm:"); ok {
+		// yarn 2 and later install this version, whatever the field says.
+		version, _, _ = strings.Cut(version, "::")
+		if version != e.version {
+			r.pkgs = append(r.pkgs, &extractor.Package{Name: name, Version: version})
+		}
+	}
+	return names
 }
+
+// npmName matches the names that npm allows.
+var npmName = regexp.MustCompile(`^(@[\w.~!*'()-]+/)?[\w.~!*'()-]+$`)

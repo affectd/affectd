@@ -269,6 +269,9 @@ func (c *lockChecker) npmEntry() (p lockPackage, resolved string, link bool, err
 			p.version = tok.String()
 		case "resolved":
 			resolved = tok.String()
+			if isAlias(resolved) {
+				return errLockfileForm // npm installs it, but writes an address
+			}
 		case "link":
 			link = tok.Kind() == 't'
 		}
@@ -283,7 +286,7 @@ func dependency(key, version string) (lockPackage, error) {
 	alias, ok := strings.CutPrefix(version, "npm:")
 	if !ok {
 		if isAlias(version) {
-			return lockPackage{}, errLockfileForm // npm writes it in lower case
+			return lockPackage{}, errLockfileForm // npm writes it in lower case, without spaces
 		}
 		if strings.ContainsAny(version, ":/") {
 			return lockPackage{name: key, version: version, address: true}, nil
@@ -301,6 +304,7 @@ func dependency(key, version string) (lockPackage, error) {
 // package.
 func isAlias(version string) bool {
 	const prefix = "npm:"
+	version = strings.TrimSpace(version)
 	return len(version) >= len(prefix) && strings.EqualFold(version[:len(prefix)], prefix)
 }
 

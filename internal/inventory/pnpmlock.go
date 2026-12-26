@@ -35,6 +35,10 @@ type pnpmReader struct {
 	pkgs       []*extractor.Package
 	listed     map[string]bool // the entries of "packages", by their IDs
 	snapshots  []*pnpmEntry
+
+	// Whether the document has an entry that only its key names, without a "/"
+	// in front, and whether it has "snapshots".
+	hasPlainKey, hasSnapshots bool
 }
 
 // pnpmSection is the part of the file that a line belongs to.
@@ -94,6 +98,7 @@ var pnpmField = regexp.MustCompile(`^([a-zA-Z]+):(?: (.*))?$`)
 
 func (r *pnpmReader) startSection(line string) {
 	if line == "---" {
+		r.endDocument()
 		r.section = pnpmStart
 		return
 	}
@@ -103,6 +108,7 @@ func (r *pnpmReader) startSection(line string) {
 	case m == nil:
 		r.incomplete = true
 	case m[1] != "packages" && m[1] != "snapshots" || m[2] == "{}":
+		r.hasSnapshots = r.hasSnapshots || m[1] == "snapshots"
 	case m[2] != "":
 		r.incomplete = true
 	case m[1] == "packages":
@@ -191,6 +197,7 @@ func (r *pnpmReader) readField(line string) {
 func (r *pnpmReader) endEntry() {
 	e := r.entry
 	r.entry = nil
+	r.hasSnapshots = r.hasSnapshots || e != nil && r.section == pnpmSnapshots
 	if e == nil || r.section == pnpmSnapshots && r.listed[e.id] && e.name == "" && e.version == "" {
 		return
 	}
@@ -198,13 +205,25 @@ func (r *pnpmReader) endEntry() {
 	if r.section == pnpmSnapshots {
 		r.snapshots = append(r.snapshots, e)
 	} else {
+		r.hasPlainKey = r.hasPlainKey || e.name == "" && !strings.HasPrefix(e.id, "/")
 		r.listed[e.id] = true
 		r.add(e)
 	}
 }
 
+// endDocument checks that pnpm reads the document's keys as they are. Without
+// "snapshots", pnpm 9 takes it for an older version and drops the first character
+// of each key, which is a "/" there.
+func (r *pnpmReader) endDocument() {
+	if r.hasPlainKey && !r.hasSnapshots {
+		r.incomplete = true
+	}
+	r.hasPlainKey, r.hasSnapshots = false, false
+}
+
 func (r *pnpmReader) result() (scalibrinv.Inventory, error) {
 	r.endEntry()
+	r.endDocument()
 	if r.entries > maxTextLockEntries {
 		return scalibrinv.Inventory{}, errLockfileEntries
 	}
