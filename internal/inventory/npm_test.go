@@ -132,6 +132,8 @@ func TestInventoryNpmURLCredentials(t *testing.T) {
 		{"yarn without a name", "yarn.lock", "\"" + url + ".tgz\":\n  version \"1.0.0\"\n\nok@^1.0.0:\n  version \"1.0.0\"\n",
 			[]Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrUnparsable},
 		{"bun", "bun.lock", `{"lockfileVersion":1,"packages":{"priv":["priv@git+` + url + `.git"]}}`, priv, nil},
+		{"bun path", "bun.lock", `{"lockfileVersion":1,"packages":{"priv":["priv@FAKE-token/priv.tgz"]}}`, priv, nil},
+		{"installed manifest", "node_modules/priv/package.json", `{"name":"priv","version":"` + url + `.tgz"}`, priv, nil},
 	}
 	runNpmFileTests(t, tests)
 	for _, tt := range tests {
@@ -223,7 +225,7 @@ func TestInventoryNpmLockfileForm(t *testing.T) {
 		{"v3 two versions from one address", lock, `{"packages":{
 			"node_modules/evil":{"version":"6.6.6","resolved":"https://github.com/u/r/e.tgz#x"},
 			"node_modules/a/node_modules/evil":{"version":"6.6.6","resolved":"https://github.com/u/r/e.tgz#x"}}}`, evil, nil},
-		{"v3 names", lock, `{"packages":{"":{"name":"app","version":"1.0.0"},
+		{"v3 names", lock, `{"lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0"},
 			"node_modules/@scope/evil":{"version":"6.6.6"},
 			"node_modules/alias":{"name":"real","version":"1.0.0"},
 			"node_modules/local":{"link":true,"resolved":"packages/local"},
@@ -253,9 +255,10 @@ func TestInventoryNpmLockfileAlias(t *testing.T) {
 	v1 := func(version string) string {
 		return `{"lockfileVersion":1,"dependencies":{"safe":{"version":"` + version + `"}}}`
 	}
+	safe := Package{Ecosystem: NPM, Name: "safe", Version: "6.6.6"} // npm 7 and later install this one from version 1
 	runNpmFileTests(t, []npmFileTest{
-		{"alias", lock, v1("npm:evil@6.6.6"), []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}, nil},
-		{"scoped alias", lock, v1("npm:@scope/evil@6.6.6"), []Package{{Ecosystem: NPM, Name: "@scope/evil", Version: "6.6.6"}}, nil},
+		{"alias", lock, v1("npm:evil@6.6.6"), []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}, safe}, nil},
+		{"scoped alias", lock, v1("npm:@scope/evil@6.6.6"), []Package{{Ecosystem: NPM, Name: "@scope/evil", Version: "6.6.6"}, safe}, nil},
 		{"capitals", lock, v1("NPM:evil@6.6.6"), nil, ErrUnparsable},
 		{"without a version", lock, v1("npm:evil"), nil, ErrUnparsable},
 		{"scope without a version", lock, v1("npm:@evil"), nil, ErrUnparsable},
@@ -306,6 +309,8 @@ func TestInventoryNpmLockfileBothLists(t *testing.T) {
 		{"another address for a folder", lock, packages + `"tarball":{"version":"https://example.com/evil.tgz"}}}`, found, ErrIncomplete},
 		{"nested package", lock, packages + `"ok":{"version":"1.0.0","dependencies":{"evil":{"version":"6.6.6"}}}}}`, found, ErrIncomplete},
 		{"before packages", lock, `{"dependencies":{"evil":{"version":"6.6.6"}},"packages":{"node_modules/ok":{"version":"1.0.0"}}}`, []Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrIncomplete},
+		{"from of a Git address", lock, `{"packages":{"node_modules/git":{"name":"inside","version":"3.0.0","resolved":"git+ssh://git@example.com/git.git#0000"}},` +
+			`"dependencies":{"git":{"version":"git+ssh://git@example.com/git.git#0000","from":"git@github:u/git"}}}`, []Package{{Ecosystem: NPM, Name: "inside", Version: "3.0.0"}}, nil},
 		{"no packages", lock, `{"packages":{},"dependencies":{"evil":{"version":"6.6.6"}}}`, nil, ErrIncomplete},
 	})
 }
@@ -401,12 +406,14 @@ func TestInventoryNpmShrinkwrapBeside(t *testing.T) {
 
 // Each of these makes npm install something other than the name and version that
 // the entry seems to have. The file is refused if npm never writes it that way.
-// Otherwise the version is unknown.
+// Otherwise the version is unknown, or listed as unknown as well.
 func TestInventoryNpmLockfileMisleading(t *testing.T) {
 	const lock = "package-lock.json"
 	v3 := func(folder, fields string) string { return `{"packages":{"` + folder + `":{` + fields + `}}}` }
 	v1 := func(name, fields string) string { return `{"dependencies":{"` + name + `":{` + fields + `}}}` }
 	evil := func(version string) []Package { return []Package{{Ecosystem: NPM, Name: "evil", Version: version}} }
+	either := func(version string) []Package { return append(evil(""), evil(version)...) } // "from" may win
+	both := []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}, {Ecosystem: NPM, Name: "safe", Version: "6.6.6"}}
 	tests := []npmFileTest{
 		{"bundled in older versions", lock, v1("evil", `"version":"6.6.6","resolved":false,"bundled":true`), evil("6.6.6"), nil},
 		{"resolved is true", lock, v1("evil", `"version":"6.6.6","resolved":true`), nil, ErrUnparsable},
@@ -414,12 +421,23 @@ func TestInventoryNpmLockfileMisleading(t *testing.T) {
 		{"link has a folder in resolved", lock, `{"packages":{"node_modules/evil":{"link":true,"resolved":"x"},"x":{"name":"evil","version":"6.6.6"}}}`, evil("6.6.6"), nil},
 		{"link in dependencies", lock, v1("safe", `"version":"1.0.0","resolved":"6.6.6","link":true`), nil, ErrUnparsable},
 		{"Git address with an exact version in from", lock, v1("evil", `"version":"git+https://example.com/evil.git#0000","from":"6.6.6"`), evil(""), nil},
-		{"from alone", lock, v1("evil", `"version":"1.0.0","from":"github:u/evil#abc"`), evil(""), nil},
-		{"alias with from", lock, v1("safe", `"version":"npm:evil@1.0.0","from":"github:u/evil#abc"`), evil(""), nil},
+		{"from alone", lock, v1("evil", `"version":"1.0.0","from":"github:u/evil#abc"`), either("1.0.0"), nil},
+		{"from the registry", lock, v1("evil", `"version":"6.6.6","from":"evil@^6.0.0"`), either("6.6.6"), nil},
+		{"local folder with a slash in its name", lock, v3("lib", `"name":"my/lib","version":"1.0.0"`), []Package{{Ecosystem: NPM, Name: "my/lib", Version: "1.0.0"}}, nil},
+		{"version in the name of a folder", lock, v3("node_modules/evil@6.6.6||", `"name":"safe","version":"1.0.0"`), nil, ErrUnparsable},
+		{"repository in an alias", lock, v1("safe", `"version":"npm:u/evil@1.0.0"`), nil, ErrUnparsable},
+		{"folder in version 1", lock, `{"packages":{"node_modules/evil":{"name":"safe","version":"6.6.6"}},"lockfileVersion":1}`, both, nil},
+		{"folder without a version", lock, v3("node_modules/evil", `"name":"safe","version":"6.6.6"`), both, nil},
+		{"folder in version 2", lock, `{"packages":{"node_modules/evil":{"name":"safe","version":"6.6.6"}},"lockfileVersion":2}`, both[1:], nil},
+		{"folder with an address in version 1", lock, v3("node_modules/evil", `"name":"safe","version":"6.6.6","resolved":"https://example.com/safe.tgz"`), both[1:], nil},
+		{"key of an alias", lock, v1("evil", `"version":"npm:safe@6.6.6","integrity":"sha512-FAKE"`), both, nil},
+		{"key of an alias with an address", lock, v1("evil", `"version":"npm:safe@6.6.6","resolved":"https://example.com/safe.tgz"`), both[1:], nil},
+		{"lockfileVersion is text", lock, `{"lockfileVersion":"3"}`, nil, ErrUnparsable},
+		{"alias with from", lock, v1("safe", `"version":"npm:evil@1.0.0","from":"github:u/evil#abc"`), append(either("1.0.0"), Package{Ecosystem: NPM, Name: "safe", Version: "1.0.0"}), nil},
 		{"from with integrity", lock, v1("evil", `"version":"6.6.6","from":"evil@^6.0.0","integrity":"sha512-FAKE"`), evil("6.6.6"), nil},
 		{"from with resolved", lock, v1("evil", `"version":"6.6.6","from":"evil@^6.0.0","resolved":"https://example.com/evil.tgz"`), evil("6.6.6"), nil},
 		{"folder of a workspace", lock, v3("packages/evil@next", `"version":"6.6.6"`), []Package{{Ecosystem: NPM, Name: "evil@next", Version: "6.6.6"}}, nil},
-		{"alias of a range", lock, v1("safe", `"version":"npm:evil@~6.6.6"`), evil(""), nil},
+		{"alias of a range", lock, v1("safe", `"version":"npm:evil@~6.6.6"`), append(evil(""), Package{Ecosystem: NPM, Name: "safe"}), nil},
 	}
 	for _, resolved := range []string{"6.6.6", "x@6.6.6", "x@npm:evil@6.6.6", "latest", "u/evil", "evil.tgz", " https://example.com/evil.tgz"} {
 		tests = append(tests, npmFileTest{"resolved " + resolved, lock, v3("node_modules/safe", `"version":"1.0.0","resolved":"`+resolved+`"`), nil, ErrUnparsable})
@@ -427,7 +445,7 @@ func TestInventoryNpmLockfileMisleading(t *testing.T) {
 	for _, resolved := range []string{"https://example.com/evil.tgz", "http://example.com/evil.tgz", "file:evil.tgz", "git+ssh://git@example.com/evil.git#0000", "git://example.com/evil.git#0000", ""} {
 		tests = append(tests, npmFileTest{"address " + resolved, lock, v3("node_modules/evil", `"version":"6.6.6","resolved":"`+resolved+`"`), evil("6.6.6"), nil})
 	}
-	for _, version := range []string{"~6.6.6", "6.6.6 || 6.6.6", "6.6", "latest", "evil.tgz", "06.6.6", "6.6.6-01", "6.6.6-", "6.6.6-a..b", "6.6.6beta"} {
+	for _, version := range []string{"~6.6.6", "6.6.6 || 6.6.6", "6.6", "latest", "evil.tgz", "06.6.6", "6.6.6-01", "6.6.6-", "6.6.6-a..b", "6.6.6beta", "1.0.0+a || 6.6.6", "1.0.0+a >0", "1.0.0+", "1.0.9007199254740992"} {
 		tests = append(tests,
 			npmFileTest{"v3 version " + version, lock, v3("node_modules/evil", `"version":"`+version+`"`), evil(""), nil},
 			npmFileTest{"v1 version " + version, lock, v1("evil", `"version":"`+version+`"`), evil(""), nil})

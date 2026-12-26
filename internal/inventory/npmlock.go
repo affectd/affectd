@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -52,7 +53,8 @@ func (packageLockfile) Extract(_ context.Context, input *filesystem.ScanInput) (
 	if base == "package-lock.json" {
 		// npm 11 and older read an npm-shrinkwrap.json instead of this file, and
 		// npm 12 doesn't read one at all, so the scan reads both. Opening it here
-		// makes the scan report one that is a link, which it doesn't follow.
+		// makes the scan report one that is a link to a file it scans, as it
+		// doesn't follow links.
 		if f, err := input.FS.Open(dir + "npm-shrinkwrap.json"); err == nil {
 			if err := f.Close(); err != nil {
 				return scalibrinv.Inventory{}, err
@@ -80,8 +82,8 @@ type lockPackage struct {
 // reads the second, so a package that is only there gives ErrIncomplete.
 func readPackageLock(b []byte) ([]*extractor.Package, error) {
 	c := newLockChecker(b, maxLockEntries)
-	c.packages, c.dependencies, c.installs = map[lockPackage]bool{}, map[lockPackage]bool{}, map[lockPackage]bool{}
-	hasPackages := false
+	c.packages, c.dependencies, c.installs, c.folders = map[lockPackage]bool{}, map[lockPackage]bool{}, map[lockPackage]bool{}, map[lockPackage]bool{}
+	hasPackages, lockfileVersion := false, 0.0
 	err := c.object([]string{"lockfileVersion", "packages", "dependencies"}, func(key string) error {
 		switch key {
 		case "packages":
@@ -89,6 +91,8 @@ func readPackageLock(b []byte) ([]*extractor.Package, error) {
 			return c.npmEntries(c.packagesEntry)
 		case "dependencies":
 			return c.npmEntries(c.dependenciesEntry)
+		case "lockfileVersion":
+			return c.number(&lockfileVersion)
 		default:
 			return c.dec.SkipValue()
 		}
@@ -103,11 +107,14 @@ func readPackageLock(b []byte) ([]*extractor.Package, error) {
 	if hasPackages {
 		installed = c.packages
 	}
+	if !(lockfileVersion >= 2) {
+		maps.Copy(installed, c.folders)
+	}
 	names := make(map[string]bool, len(installed))
 	pkgs := make([]*extractor.Package, 0, len(installed))
 	for p := range installed {
 		names[p.name] = true
-		if !exactVersion.MatchString(cleanVersion(p.version)) {
+		if !exactVersion.MatchString(p.version) {
 			p.version = "" // a range, a tag or an address, so npm chooses
 		}
 		pkgs = append(pkgs, &extractor.Package{Name: p.name, Version: p.version})
@@ -122,10 +129,15 @@ func readPackageLock(b []byte) ([]*extractor.Package, error) {
 }
 
 // exactVersion matches a version that npm can't take for another one, as it takes
-// "01.0.0" for "1.0.0".
-var exactVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-` + prerelease + `(\.` + prerelease + `)*)?$`)
+// "01.0.0" for "1.0.0", or for a tag, as it does if a number is over 2^53. The
+// limit of 15 digits is just below that.
+var exactVersion = regexp.MustCompile(`^[v= \t\r\n]*` + number + `\.` + number + `\.` + number +
+	`(-` + prerelease + `(\.` + prerelease + `)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?[ \t\r\n]*$`)
 
-const prerelease = `(0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)`
+const (
+	number     = `(0|[1-9]\d{0,14})`
+	prerelease = `(0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)`
+)
 
 // bunLockfile gives a bun.lock to SCALIBR's extractor only if it is in the form
 // that bun writes.
@@ -174,6 +186,10 @@ type lockChecker struct {
 	// the address of each. The package in one can have another name, which is the
 	// one in packages.
 	packages, dependencies, installs map[lockPackage]bool
+	// folders are the packages without an address whose folder has another name.
+	// If lockfileVersion is below 2, npm 7 and later install the package that the
+	// folder is named after.
+	folders map[lockPackage]bool
 }
 
 func newLockChecker(b []byte, maxEntries int) *lockChecker {
@@ -248,10 +264,17 @@ func (c *lockChecker) packagesEntry(key string) error {
 	if name == "" {
 		name = folder
 	}
-	// The folder of a workspace can have any name.
-	isName := e.name == "" && !strings.Contains(key, "node_modules/") || plainName.MatchString(name)
-	if !isName || !isAddress(e.resolved) || isAlias(e.version) { // "packages" has an alias's name in a field
-		return errLockfileForm
+	if !isAddress(e.resolved) || isAlias(e.version) {
+		return errLockfileForm // npm writes an alias's name in a field
+	}
+	// A folder of the project itself can have any name. npm doesn't fetch it.
+	if strings.Contains(key, "node_modules/") {
+		if !npmName.MatchString(name) || !npmName.MatchString(folder) {
+			return errLockfileForm
+		}
+		if name != folder && e.resolved == "" {
+			c.folders[lockPackage{name: folder, version: e.version}] = true
+		}
 	}
 	c.packages[lockPackage{name: name, version: e.version}] = true
 	return nil
@@ -271,11 +294,14 @@ func (c *lockChecker) dependenciesEntry(key string) error {
 	if err != nil || p.name == "" {
 		return err
 	}
-	if !plainName.MatchString(p.name) {
+	if !npmName.MatchString(p.name) || key != "" && !npmName.MatchString(key) {
 		return errLockfileForm
 	}
+	if key != "" && p.name != key && e.resolved == "" {
+		c.folders[lockPackage{name: key, version: p.version}] = true
+	}
 	if e.from != "" && e.resolved == "" && e.integrity == "" && !p.address {
-		p.version = "" // npm may install from there, whatever the version says
+		c.dependencies[lockPackage{name: p.name}] = true // npm may install from there instead
 	}
 	c.dependencies[p] = true
 	return nil
@@ -347,6 +373,23 @@ func (c *lockChecker) text(s *string) error {
 	return nil
 }
 
+// number reads a number into f, as text does a string.
+func (c *lockChecker) number(f *float64) error {
+	tok, err := c.dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	switch tok.Kind() {
+	case '0':
+		*f, err = tok.Float()
+		return err
+	case 'n':
+		return nil
+	default:
+		return errLockfileForm
+	}
+}
+
 // dependency returns the package that an entry of "dependencies" installs: the
 // one that its key names, or that its version is an alias of.
 func dependency(key, version string) (lockPackage, error) {
@@ -375,9 +418,9 @@ func isAlias(version string) bool {
 	return len(version) >= len(prefix) && strings.EqualFold(version[:len(prefix)], prefix)
 }
 
-// plainName matches a name that npm can't take for a name with a version, or for a
-// repository on GitHub.
-var plainName = regexp.MustCompile(`^(@[^/@#]+/)?[^/@#]+$`)
+// npmName matches the names that npm allows. npm takes others for a name with a
+// version, or for a repository on GitHub.
+var npmName = regexp.MustCompile(`^(@[\w.~!*'()-]+/)?[\w.~!*'()-]+$`)
 
 // addressPrefixes are how the addresses start that npm writes in "resolved".
 var addressPrefixes = []string{"https://", "http://", "file:", "git+", "git://"}
