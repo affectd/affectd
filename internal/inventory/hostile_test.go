@@ -6,8 +6,10 @@ package inventory
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -60,6 +62,110 @@ func TestInventoryNpmHostile(t *testing.T) {
 	}
 	if asRoot {
 		t.Log("running as root, so the unreadable directory was read; CI checks the refusal")
+	}
+}
+
+// The same tree inside an extension's folder must not lead the extension
+// extractors astray, and a folder still names its extension when its manifest
+// is refused or is a symlink, or when the folder itself is one.
+func TestInventoryExtensionsHostile(t *testing.T) {
+	const folder = ".vscode/extensions/fakepub.crafted-1.0.0"
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		".vscode/extensions/extensions.json": `[{"identifier":{"id":"fakepub.linked"},"version":"2.0.0","relativeLocation":"../../../../etc"}]`,
+	})
+	// AddHostile puts each trap one level down, as an extension's folder is.
+	h := fakemachine.AddHostile(t, filepath.Join(dir, ".vscode", "extensions"), "package.json",
+		[]byte(`{"publisher":"outside","name":"root","version":"6.6.6"}`), maxExtensionManifestSize+1)
+	if err := os.Rename(filepath.Join(dir, ".vscode", "extensions", filepath.Dir(h.Oversized)), filepath.Join(dir, folder)); err != nil {
+		t.Fatal(err)
+	}
+
+	for link, target := range map[string]string{
+		"escape-file": "fakepub.link-inside-1.0.0",
+		"escape-dir":  "fakepub.link-1.0.0",
+	} {
+		extensions := filepath.Join(dir, ".vscode", "extensions")
+		if err := os.Rename(filepath.Join(extensions, link), filepath.Join(extensions, target)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	res := scanDir(t, dir)
+
+	want := []Package{
+		{VSCode, "fakepub.crafted", "1.0.0", []string{folder}},
+		{VSCode, "fakepub.link", "1.0.0", []string{".vscode/extensions/fakepub.link-1.0.0"}},
+		{VSCode, "fakepub.link-inside", "1.0.0", []string{".vscode/extensions/fakepub.link-inside-1.0.0"}},
+		{VSCode, "fakepub.linked", "2.0.0", []string{".vscode/extensions/extensions.json"}},
+	}
+	wantErrs := map[string]error{
+		".vscode/extensions/extensions.json":                        ErrIncomplete, // it leads to /etc
+		folder + "/package.json":                                    safeio.ErrTooLarge,
+		".vscode/extensions/fakepub.link-inside-1.0.0/package.json": ErrLinkNotFollowed,
+		".vscode/extensions/fakepub.link-1.0.0":                     ErrLinkNotFollowed,
+	}
+	if os.Geteuid() == 0 {
+		// Root reads the unreadable directory anyway.
+		want = append(want, Package{VSCode, "outside.root", "6.6.6", []string{".vscode/extensions/" + h.Unreadable + "/package.json"}})
+	} else {
+		wantErrs[".vscode/extensions/"+h.Unreadable] = fs.ErrPermission
+	}
+	assertPackages(t, res.Packages, want)
+	if len(res.Errors) != len(wantErrs) {
+		t.Errorf("Errors = %v, want %v", res.Errors, wantErrs)
+	}
+	for _, e := range res.Errors {
+		if want := wantErrs[e.Path]; want == nil || !errors.Is(e, want) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
+// Extensions are recognised by the editor's path to them, which the target of a
+// link doesn't have. A link that can hide some is reported, wherever it leads.
+func TestInventoryExtensionsLinked(t *testing.T) {
+	const manifest = `{"publisher":"pub","name":"ext","version":"1.0.0"}`
+	outside := t.TempDir()
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"dotfiles/extensions/pub.ext-1.0.0/package.json": manifest,
+		"dev/ext/package.json":                           manifest,
+		"dev/list.json":                                  `[{"identifier":{"id":"pub.ext"},"version":"1.0.0"}]`,
+	})
+	reported := map[string]string{
+		".vscode/extensions":                     "../dotfiles/extensions",
+		".vscode-insiders":                       "dotfiles",
+		".windsurf/extensions":                   outside,
+		".cursor/extensions/ext":                 "../../dev/ext",
+		".cursor/extensions/extensions.json":     "../../dev/list.json",
+		".cursor/extensions/copied/package.json": "../../../dev/ext/package.json",
+		// The editor runs what is in the folder, whatever the link is named.
+		".cursor/extensions/pub.named-1.0.0": "../../dev/ext",
+	}
+	links := map[string]string{
+		// Nothing here is where an editor installs extensions.
+		"extensions":    "dotfiles/extensions",
+		".cursor/rules": "../dev",
+		"project/.idea": "../dev",
+		".cursor/extensions/pub.named-2.0.0/readme": "../../../dev/list.json",
+	}
+	maps.Copy(links, reported)
+	writeLinks(t, dir, links)
+
+	res := scanDir(t, dir)
+
+	assertPackages(t, res.Packages, []Package{
+		{VSCode, "pub.named", "1.0.0", []string{".cursor/extensions/pub.named-1.0.0"}},
+		{VSCode, "pub.named", "2.0.0", []string{".cursor/extensions/pub.named-2.0.0"}},
+	})
+	if len(res.Errors) != len(reported) {
+		t.Errorf("Errors = %v, want one for each of %v", res.Errors, slices.Sorted(maps.Keys(reported)))
+	}
+	for _, e := range res.Errors {
+		if _, ok := reported[e.Path]; !ok || !errors.Is(e, ErrLinkNotFollowed) {
+			t.Errorf("unexpected error %v", e)
+		}
 	}
 }
 

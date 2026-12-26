@@ -1,18 +1,19 @@
 // Package inventory lists what is installed under a scan root: packages from
-// lockfiles and from installed package directories. It parses most lockfiles and
-// the metadata of Python packages with OSV-SCALIBR's extractors, and the rest
-// itself: yarn.lock, pnpm-lock.yaml, Pipfile.lock, requirements files and the
-// package.json of installed packages. It reads every file through
-// internal/safeio.
+// lockfiles and from installed package directories, and editor extensions. It
+// parses most lockfiles and the metadata of Python packages with OSV-SCALIBR's
+// extractors, and the rest itself: yarn.lock, pnpm-lock.yaml, Pipfile.lock,
+// requirements files, the package.json of installed packages and extensions, and
+// the editors' lists of extensions. It reads every file through internal/safeio.
 // Each new ecosystem is another set of extractors here, never a special case
 // in matching.
 //
 // Everything it returns is attacker-written: names, versions and paths come
 // from scanned files. Strip control and invisible characters before display.
 // A package can also ship anything under its own node_modules, as bundled
-// dependencies do, or copy another Python package's metadata, so it can make
-// the scan report packages that aren't really installed. It writes its own
-// package.json too, so the version found there can be false.
+// dependencies do, copy another Python package's metadata, or claim another
+// extension's name, so it can make the scan report packages that aren't really
+// installed. It writes its own package.json too, so the version found there can
+// be false.
 package inventory
 
 import (
@@ -42,35 +43,46 @@ const (
 	NPM Ecosystem = "npm"
 	// PyPI is the Python Package Index's ecosystem.
 	PyPI Ecosystem = "PyPI"
+	// VSCode is the ecosystem of extensions for VS Code and the editors built
+	// on it. It covers both the Visual Studio Marketplace and Open VSX, which
+	// OSV calls "VSCode:https://open-vsx.org", because nothing on disk records
+	// which of the two an extension came from.
+	VSCode Ecosystem = "VSCode"
 )
 
 // normalize returns the one spelling of a package's name that the ecosystem's
 // registry treats as equal to name. PyPI ignores case and doesn't tell "-",
-// "_" and "." apart; npm names are exact.
+// "_" and "." apart; editors ignore the case of an extension's ID; npm names
+// are exact.
 func (e Ecosystem) normalize(name string) string {
-	if e == PyPI {
+	switch e {
+	case PyPI:
 		return pypipurl.MakePackageURL(name, "").Name
+	case VSCode:
+		return strings.ToLower(name)
+	default:
+		return name
 	}
-	return name
 }
 
 // Package is one installed version of a package.
 type Package struct {
 	Ecosystem Ecosystem
 	// Name is normalised, so that every spelling the registry treats as one
-	// package is one Name: PyPI's Foo_Bar is foo-bar here.
+	// package is one Name: PyPI's Foo_Bar is foo-bar here. An extension's
+	// is its ID, publisher.name.
 	Name string
 	// Version is empty if it isn't known, as for a dependency installed from a
 	// Git repository or a URL, or a package whose package.json is missing or
 	// broken. Such a package can be any version, so matching mustn't take it as
 	// unaffected. It isn't always a semantic version: yarn gives the packages of
-	// a workspace "0.0.0-use.local". It is spelled as the file has it, and one
-	// version can have several spellings: to PyPI, v1.0 and 1.0 are the same.
+	// a workspace "0.0.0-use.local". PyPI's is spelled as the file has it, and one
+	// version can have several spellings there, such as v1.0 and 1.0.
 	Version string
-	// Locations are the files that list this version, and the folders of
-	// installed packages that have no package.json or Python metadata file,
-	// relative to the scan root with forward slashes, sorted. There is at least
-	// one.
+	// Locations are the files that list this version, the folders of installed
+	// packages that have no package.json or Python metadata file, and the
+	// extension folders named after it, relative to the scan root with forward
+	// slashes, sorted. There is at least one.
 	Locations []string
 }
 
@@ -103,22 +115,25 @@ var (
 	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
-	// in a way the scan can't follow. Those it could follow are reported.
-	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
-	// ErrLinkNotFollowed means a link has a name that the scan looks for. Its
-	// target is scanned only if the walk finds it under such a name too.
+	// in a way the scan can't follow, or an extension that the editor loads from
+	// outside its extensions folder. Those it could follow are reported.
+	ErrIncomplete = errors.New("file lists packages that the scan can't identify or find")
+	// ErrLinkNotFollowed means a link has a name that the scan looks for, or
+	// stands where an editor keeps its extensions. Its target is scanned only
+	// if the walk finds it under such a name too.
 	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
 	// ErrPackagesRoot means the scan root is a node_modules, site-packages or
 	// dist-packages folder, or is anywhere in one, or is a Python package's egg
-	// or metadata folder.
-	ErrPackagesRoot = errors.New("scan root is an installed package, in one, or a folder of them; scan the project that it is in")
+	// or metadata folder. It also means an editor's folder, its extensions folder,
+	// or anywhere in that.
+	ErrPackagesRoot = errors.New("scan root is an installed package, in one, or a folder of them; scan the project or home folder that it is in")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
-// Scan walks root and returns every package its lockfiles and installed
-// package directories list. Files that it can't read whole and links that may
+// Scan walks root and returns every package its lockfiles, installed package
+// directories and editors list. Files that it can't read whole and links that may
 // hide packages are reported in Result.Errors. It returns an error only if root
 // is an installed package or a folder of them, or the walk itself fails, such as
 // when ctx is done or root can't be read.
@@ -138,11 +153,11 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scan(ctx, root, append(npm, pypi...))
+	return scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors()))
 }
 
-// inInstalledPackage reports whether the folder dir is an installed package, or is
-// in one, or holds them. Installed packages are recognised by their path below the
+// inInstalledPackage reports whether the folder dir is an installed package or an
+// editor's extension, or is in one, or holds them. Installed packages are recognised by their path below the
 // root, so the scan wouldn't find some of those in such a root, and would take
 // what they ship for the user's own.
 func inInstalledPackage(dir string) (bool, error) {
@@ -167,7 +182,7 @@ func inInstalledPackage(dir string) (bool, error) {
 	for _, p := range []string{filepath.ToSlash(clean), filepath.ToSlash(target)} {
 		_, _, dist := distFolder(p)
 		_, _, egg := distFolder(p + "/EGG-INFO")
-		if dist || egg || insideInstalled(p+"/any") {
+		if dist || egg || insideInstalled(p+"/any") || inEditorFolder(p) {
 			return true, nil
 		}
 	}
@@ -191,12 +206,16 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		s.dists.visit(path, d)
 		// Links aren't followed: whatever they point to inside the root is
 		// reached by the walk itself, though maybe under a name that hides what
-		// it is. Directories, FIFOs, sockets and devices hold no packages.
+		// it is. Directories, FIFOs, sockets and devices hold no packages, but
+		// the name of an extension's folder says what it is.
 		switch {
 		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
 		case isLink(d.Type()):
+			s.nameExtension(path)
 			s.skipLink(path, d)
+		default:
+			s.nameExtension(path)
 		}
 		return nil
 	})
@@ -223,6 +242,14 @@ type scanner struct {
 	dists      distFolders
 }
 
+// nameExtension records the extension that the folder at path, or a link to
+// one, is named after.
+func (s *scanner) nameExtension(path string) {
+	for _, p := range namedByFolder(path) {
+		s.add(p, path)
+	}
+}
+
 // isLink reports whether a directory entry of this type is a link. Go calls a
 // Windows junction irregular, not a symlink.
 func isLink(mode fs.FileMode) bool {
@@ -230,10 +257,12 @@ func isLink(mode fs.FileMode) bool {
 }
 
 // skipLink reports the link at path if an extractor wants a file of that name or
-// it hides installed packages, and the package that the path itself names.
+// the link can hide packages or extensions, and the package that the path itself
+// names. A link named after an extension is reported too, because the folder it
+// leads to can hold a different one.
 func (s *scanner) skipLink(path string, d fs.DirEntry) {
 	api := newFileAPI(path, d)
-	hides := hidesPackages(s.root, path)
+	hides := hidesPackages(s.root, path) || linkHidesExtensions(path)
 	for _, ex := range s.extractors {
 		if wanted, err := fileRequired(ex, api); !wanted && err == nil {
 			continue
@@ -275,7 +304,8 @@ func knownFolder(p string) bool {
 func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 	api := newFileAPI(path, d)
 	for _, ex := range s.extractors {
-		wanted, err := fileRequired(ex, api)
+		// ex itself would be copied to the heap for every file.
+		wanted, err := fileRequired(ex.fileExtractor, api)
 		if err != nil {
 			s.errors = append(s.errors, FileError{path, err})
 			continue
@@ -294,6 +324,9 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 }
 
 func (s *scanner) add(p Package, path string) {
+	if p.Ecosystem == NPM || p.Ecosystem == VSCode { // both use npm's version parser
+		p.Version = cleanVersion(p.Version)
+	}
 	k := key{p.Ecosystem, p.Name, p.Version}
 	if s.found[k] == nil {
 		s.found[k] = map[string]bool{}
