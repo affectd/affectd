@@ -1,0 +1,26 @@
+# Decision log
+
+The smaller decisions behind affectd, and why we made them. The big ones have [their own records](README.md).
+
+Add an entry in the pull request that makes the decision, at the end of its area:
+
+```markdown
+- **What we decided** (day month year, #pull-request). Why, and what we rejected. What it costs, if anything.
+```
+
+- Log a choice if someone could later ask "why is it like this?": we picked between real options, set a limit, accepted a known gap, or changed our minds. Routine fixes, and choices that a comment in the code already explains in full, don't need an entry.
+- Keep an entry to a few sentences. If it needs more, or is hard to reverse, write a record instead.
+- Don't rewrite an old entry when a decision changes. Add a new one that says what changed and why, and put "Replaced on (date)." at the end of the old one.
+
+## Scanning
+
+- **Read scanned files through `os.Root`** (8 December 2026, #38). It opens each part of a path from a folder that is already open, so nobody can swap in a link between the check and the read. We rejected resolving links and then comparing paths, which has that gap, and our own walk with `O_NOFOLLOW`, which repeats the standard library. Absolute links are refused even if they stay inside the root.
+- **An unknown version is stored as empty, never guessed** (26 December 2026, #47). A package with no usable version can still be installed, so leaving it out would hide it. Matching must treat an empty version as possibly affected.
+- **If a package's folder and its `package.json` disagree on the name, list both** (26 December 2026, #47). An alias and a false name look the same on disk. The cost is sometimes an extra entry.
+- **Refuse a lockfile that is over its size limit** (26 December 2026, #47). One crafted file mustn't exhaust memory or stall the scan. The scan reports an error and still finds installed packages in `node_modules`, but it misses a large lockfile in a project that isn't installed.
+- **Refuse to scan from inside `node_modules`** (26 December 2026, #47). Installed packages are recognised by their path, so such a scan would find nothing and look clean.
+
+## CI and tooling
+
+- **Don't use Allstar** (13 December 2026, #42). OpenSSF retired the hosted app, and its branch-protection check can't read GitHub rulesets. The "Protect main" ruleset covers those rules.
+- **Check the lint fixtures as Linux on every machine** (13 December 2026, #44). One fixture uses a call that only Linux has, so `make check` failed on macOS. We rejected deleting that fixture, because part of a safety rule would then be untested.
