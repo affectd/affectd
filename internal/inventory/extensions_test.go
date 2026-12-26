@@ -1,6 +1,8 @@
 package inventory
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -264,6 +266,7 @@ func TestInventoryExtensionManifest(t *testing.T) {
 		{"no name", `{"publisher":"pub","version":"6.6.6"}`, []Package{fromFolder}, ErrUnparsable},
 		{"no version", `{"publisher":"pub","name":"ext"}`, []Package{fromFolder}, ErrUnparsable},
 		{"version not a string", `{"publisher":"pub","name":"ext","version":1}`, []Package{fromFolder}, ErrUnparsable},
+		{"version without a number", `{"publisher":"pub","name":"ext","version":"v"}`, []Package{fromFolder}, ErrUnparsable},
 		{"not an object", `[]`, []Package{fromFolder}, ErrUnparsable},
 		{"not JSON", `{`, []Package{fromFolder}, ErrUnparsable},
 		{"empty", ``, []Package{fromFolder}, ErrUnparsable},
@@ -289,6 +292,8 @@ func TestInventoryExtensionUnknownVersion(t *testing.T) {
 		want                   func(file string) []Package
 	}{
 		{"no version", "ext", `{"publisher":"pub","name":"ext"}`,
+			func(file string) []Package { return unknown("pub.ext", file) }},
+		{"only build metadata", "ext", `{"publisher":"pub","name":"ext","version":"+6.6.6"}`,
 			func(file string) []Package { return unknown("pub.ext", file) }},
 		{"no publisher either", "ext", `{"name":"ext"}`,
 			func(file string) []Package { return unknown("undefined_publisher.ext", file) }},
@@ -331,6 +336,8 @@ func TestInventoryExtensionList(t *testing.T) {
 		{"no ID", `[{"identifier":{},"version":"1.0.0"},` + entry + "]", listed, ErrIncomplete},
 		{"no version", `[{"identifier":{"id":"a.b"}},` + entry + "]", withUnknown, ErrIncomplete},
 		{"version not a string", `[{"identifier":{"id":"a.b"},"version":1},` + entry + "]", withUnknown, ErrIncomplete},
+		{"version without a number", `[{"identifier":{"id":"a.b"},"version":" v"},` + entry + "]", withUnknown, ErrIncomplete},
+		{"only build metadata", `[{"identifier":{"id":"a.b"},"version":"+6.6.6"},` + entry + "]", withUnknown, ErrIncomplete},
 		{"version is a URL", `[{"identifier":{"id":"a.b"},"version":"https://user:FAKE-token-0000@example.com/x"},` + entry + "]", withUnknown, nil},
 		{"ID is a URL", `[{"identifier":{"id":"https://user:FAKE-token-0000@example.com/x"},"version":"1.0.0"},` + entry + "]", listed, ErrUnparsable},
 		{"long ID", `[{"identifier":{"id":"a.` + strings.Repeat("b", maxNameLen) + `"},"version":"1.0.0"},` + entry + "]", listed, ErrUnparsable},
@@ -349,6 +356,108 @@ func TestInventoryExtensionList(t *testing.T) {
 			assertPackages(t, res.Packages, tt.want)
 			assertOneError(t, res, file, tt.wantErr)
 		})
+	}
+}
+
+// The editor loads an extension from wherever its entry says, so an entry that
+// leads out of the extensions folder means that code was missed.
+func TestInventoryExtensionLocation(t *testing.T) {
+	const file = ".vscode/extensions/extensions.json"
+	uri := func(path string) string { return `{"$mid":1,"scheme":"file","path":"` + path + `"}` }
+	tests := []struct {
+		name, location string
+		wantErr        error
+	}{
+		{"folder", `"relativeLocation":"pub.ext-1.0.0"`, nil},
+		{"folder with another name", `"relativeLocation":".my ext"`, nil},
+		// relativeLocation counts, so a home directory can be moved or copied.
+		{"both", `"relativeLocation":"pub.ext-1.0.0","location":` + uri("/home/old/.vscode/extensions/pub.ext-1.0.0"), nil},
+		{"old form", `"location":"pub.ext-1.0.0"`, nil},
+		{"deeper", `"relativeLocation":"assets/deep/ext"`, ErrIncomplete},
+		{"outside", `"relativeLocation":"../../stash/ext"`, ErrIncomplete},
+		{"outside on Windows", `"relativeLocation":"..\\..\\stash"`, ErrIncomplete},
+		{"escaped", `"relativeLocation":"..\u002fstash"`, ErrIncomplete},
+		{"absolute", `"relativeLocation":"/opt/ext"`, ErrIncomplete},
+		{"editor's folder", `"relativeLocation":".."`, ErrIncomplete},
+		{"extensions folder", `"relativeLocation":"."`, ErrIncomplete},
+		// Windows ignores spaces and dots at the end of a name.
+		{"editor's folder on Windows", `"relativeLocation":".. "`, ErrIncomplete},
+		{"old form, outside", `"location":"../../stash/ext"`, ErrIncomplete},
+		// The editor writes a relativeLocation for every folder in its own.
+		{"only a URI", `"location":` + uri("/opt/ext"), ErrIncomplete},
+		{"empty relativeLocation", `"relativeLocation":"","location":` + uri("/opt/ext"), ErrIncomplete},
+		{"relativeLocation not a string", `"relativeLocation":1,"location":` + uri("/opt/ext"), ErrIncomplete},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, `[{"identifier":{"id":"pub.ext"},"version":"1.0.0",`+tt.location+`}]`)
+			assertPackages(t, res.Packages, []Package{{VSCode, "pub.ext", "1.0.0", []string{file}}})
+			assertOneError(t, res, file, tt.wantErr)
+		})
+	}
+}
+
+// Below an editor's folder, nothing says that a folder is an extension.
+func TestInventoryExtensionsRoot(t *testing.T) {
+	const manifest = `{"publisher":"evil","name":"ext","version":"6.6.6"}`
+	home := t.TempDir()
+	fakemachine.WriteFiles(t, home, map[string]string{
+		".vscode/extensions/evil.ext-6.6.6/package.json": manifest,
+		".vscode/extensions/copied/package.json":         manifest,
+		".vscode/extensions/copied/out/lib/x.js":         "",
+		".Cursor/Extensions/copied/package.json":         manifest,
+	})
+	if err := os.Symlink(".vscode", filepath.Join(home, "editor")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		".vscode", ".vscode/extensions", ".vscode/extensions/evil.ext-6.6.6", ".vscode/extensions/copied",
+		".Cursor", ".Cursor/Extensions", ".Cursor/Extensions/copied",
+		".vscode/extensions/copied/out", ".vscode/extensions/copied/out/lib",
+		"editor", "editor/extensions",
+	} {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(home, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
+	}
+}
+
+// Editors ignore what is around a version's number, so reports don't have it.
+func TestInventoryExtensionVersionSpelling(t *testing.T) {
+	for _, version := range []string{"v6.6.6", " =6.6.6", "= v6.6.6 ", "6.6.6+build", "\u00a0v6.6.6", "\ufeff6.6.6"} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{
+				".vscode/extensions/copied/package.json": `{"publisher":"pub","name":"ext","version":"` + version + `"}`,
+				".vscode/extensions/extensions.json":     `[{"identifier":{"id":"pub.ext"},"version":"` + version + `"}]`,
+			}
+			fakemachine.WriteFiles(t, dir, files)
+			res := scanDir(t, dir)
+			assertPackages(t, res.Packages, []Package{
+				{VSCode, "pub.ext", "6.6.6", []string{".vscode/extensions/copied/package.json", ".vscode/extensions/extensions.json"}},
+			})
+			assertOneError(t, res, "", nil)
+		})
+	}
+	for _, folder := range []string{"pub.ext-v6.6.6", "pub.ext-=6.6.6", "PUB.EXT-V6.6.6", "pub.ext-6.6.6+build", "pub.ext-\u00a06.6.6"} {
+		t.Run(folder, func(t *testing.T) {
+			dir := t.TempDir()
+			folder := ".vscode/extensions/" + folder
+			fakemachine.WriteFiles(t, dir, map[string]string{folder + "/extension.js": ""})
+			assertPackages(t, scanDir(t, dir).Packages, []Package{{VSCode, "pub.ext", "6.6.6", []string{folder}}})
+		})
+	}
+}
+
+// A folder is recognised with every prefix that cleanVersion removes.
+func TestVersionPrefixes(t *testing.T) {
+	for _, prefix := range []string{"v", "V", "=", " ", "\t", "\v", "\u0085", "\u00a0", "\u2003", "\u3000", "\ufeff", " =\u00a0v"} {
+		if got := cleanVersion(prefix + "1.2.3"); got != "1.2.3" {
+			t.Errorf("cleanVersion(%q) = %q, want 1.2.3", prefix+"1.2.3", got)
+		}
+		if got := namedByFolder(".vscode/extensions/pub.ext-" + prefix + "1.2.3"); len(got) != 1 || got[0].Name != "pub.ext" {
+			t.Errorf("namedByFolder(pub.ext-%q) = %+v, want pub.ext", prefix+"1.2.3", got)
+		}
 	}
 }
 

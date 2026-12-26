@@ -100,8 +100,10 @@ func TestInventoryExtensionsHostile(t *testing.T) {
 		{VSCode, "fakepub.linked", "2.0.0", []string{".vscode/extensions/extensions.json"}},
 	}
 	wantErrs := map[string]error{
+		".vscode/extensions/extensions.json":                        ErrIncomplete, // it leads to /etc
 		folder + "/package.json":                                    safeio.ErrTooLarge,
 		".vscode/extensions/fakepub.link-inside-1.0.0/package.json": ErrLinkNotFollowed,
+		".vscode/extensions/fakepub.link-1.0.0":                     ErrLinkNotFollowed,
 	}
 	if os.Geteuid() == 0 {
 		// Root reads the unreadable directory anyway.
@@ -138,10 +140,10 @@ func TestInventoryExtensionsLinked(t *testing.T) {
 		".cursor/extensions/ext":                 "../../dev/ext",
 		".cursor/extensions/extensions.json":     "../../dev/list.json",
 		".cursor/extensions/copied/package.json": "../../../dev/ext/package.json",
+		// The editor runs what is in the folder, whatever the link is named.
+		".cursor/extensions/pub.named-1.0.0": "../../dev/ext",
 	}
 	links := map[string]string{
-		// The link's own name says which extension it is.
-		".cursor/extensions/pub.named-1.0.0": "../../dev/ext",
 		// Nothing here is where an editor installs extensions.
 		"extensions":    "dotfiles/extensions",
 		".cursor/rules": "../dev",

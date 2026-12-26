@@ -73,8 +73,8 @@ type Package struct {
 	// Git repository or a URL, or a package whose package.json is missing or
 	// broken. Such a package can be any version, so matching mustn't take it as
 	// unaffected. It isn't always a semantic version: yarn gives the packages of
-	// a workspace "0.0.0-use.local". It is spelled as the file has it, and one
-	// version can have several spellings: to PyPI, v1.0 and 1.0 are the same.
+	// a workspace "0.0.0-use.local". PyPI's is spelled as the file has it, and one
+	// version can have several spellings there, such as v1.0 and 1.0.
 	Version string
 	// Locations are the files that list this version, the folders of installed
 	// packages that have no package.json, and the extension folders named after
@@ -112,15 +112,17 @@ var (
 	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
-	// in a way the scan can't follow. Those it could follow are reported.
-	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
+	// in a way the scan can't follow, or an extension that the editor loads from
+	// outside its extensions folder. Those it could follow are reported.
+	ErrIncomplete = errors.New("file lists packages that the scan can't identify or find")
 	// ErrLinkNotFollowed means a link has a name that the scan looks for, or
 	// stands where an editor keeps its extensions. Its target is scanned only
 	// if the walk finds it under such a name too.
 	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
 	// ErrPackagesRoot means the scan root is a node_modules folder, a scope's
-	// folder in one, or the folder of a package in one.
-	ErrPackagesRoot = errors.New("scan root is an installed package or a folder of them; scan the project that it is in")
+	// folder in one, or the folder of a package in one. It also means an editor's
+	// folder, its extensions folder, or anything below that.
+	ErrPackagesRoot = errors.New("scan root is an installed package or a folder of them; scan the project or home folder that it is in")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
@@ -143,7 +145,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 		target = dir // Windows can open some folders that this can't resolve
 	}
 	for _, p := range []string{filepath.ToSlash(dir), filepath.ToSlash(target)} {
-		if _, ok := packageFolder(p); ok || holdsPackages(p) {
+		if _, ok := packageFolder(p); ok || holdsPackages(p) || inEditorFolder(p) {
 			return nil, fmt.Errorf("inventory: scan %q: %w", dir, ErrPackagesRoot)
 		}
 	}
@@ -225,7 +227,8 @@ func isLink(mode fs.FileMode) bool {
 
 // skipLink reports the link at path if an extractor wants a file of that name or
 // the link can hide packages or extensions, and the package that the path itself
-// names.
+// names. A link named after an extension is reported too, because the folder it
+// leads to can hold a different one.
 func (s *scanner) skipLink(path string, d fs.DirEntry) {
 	api := newFileAPI(path, d)
 	hides := hidesPackages(s.root, path) || linkHidesExtensions(path)
@@ -267,6 +270,9 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 }
 
 func (s *scanner) add(p Package, path string) {
+	if p.Ecosystem == NPM || p.Ecosystem == VSCode { // both use npm's version parser
+		p.Version = cleanVersion(p.Version)
+	}
 	k := key{p.Ecosystem, p.Name, p.Version}
 	if s.found[k] == nil {
 		s.found[k] = map[string]bool{}

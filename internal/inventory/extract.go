@@ -142,9 +142,6 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 		if !ok && err == nil {
 			err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 		}
-		if ex.ecosystem == NPM {
-			version = cleanVersion(version)
-		}
 		if name != "" {
 			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version})
 		}
