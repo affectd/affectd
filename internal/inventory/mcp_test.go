@@ -114,6 +114,7 @@ func TestInventoryMCPPlaces(t *testing.T) {
 		"cased/.MCP.json",
 		"cased/a/.mcp.JSON",
 		"cased/.Cursor/Mcp.json",
+		"cased/.codeium/mcp_con\ufb01g.json", // macOS takes the ligature "\ufb01" for "fi"
 	}
 	dir := t.TempDir()
 	files := map[string]string{}

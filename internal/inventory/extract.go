@@ -63,8 +63,17 @@ type fileAPI struct {
 }
 
 func newFileAPI(path string, d fs.DirEntry) *fileAPI {
-	return &fileAPI{path: path, lowerPath: strings.ToLower(path), d: d}
+	return &fileAPI{path: path, lowerPath: toLower(path), d: d}
 }
+
+// toLower returns the lower-case form of a path as macOS compares names. The
+// long s ("ſ") is an s there, and a ligature such as "ﬁ" is its letters, but
+// strings.ToLower keeps them.
+func toLower(path string) string {
+	return plainLetters.Replace(strings.ToLower(path))
+}
+
+var plainLetters = strings.NewReplacer("ſ", "s", "ß", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
 
 func (a *fileAPI) Path() string { return a.path }
 
@@ -132,6 +141,9 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 		name, version, ok := identity(p)
 		if !ok && err == nil {
 			err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
+		}
+		if ex.ecosystem == NPM {
+			version = cleanVersion(version)
 		}
 		if name != "" {
 			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version})
