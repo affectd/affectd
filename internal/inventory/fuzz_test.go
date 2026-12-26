@@ -96,6 +96,7 @@ func addFuzzSeeds(f *testing.F) {
 	f.Add(fuzzName(f, "bun.lock"), []byte(`{"packages":{"a":[]}}`))
 	// A lockfile v1 alias without a version.
 	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"lockfileVersion":1,"dependencies":{"x":{"version":"npm:foo"}}}`))
+	f.Add(fuzzName(f, "yarn.lock"), []byte("? \"a@npm:b, a@npm:c@1, @s/a@npm:\"\n:\n  version: 1\n  resolution: \"d@npm:1\"\n"))
 	// Over package-lock.json's limit, so safeio refuses it.
 	f.Add(fuzzName(f, "package-lock.json"), make([]byte, maxPackageLockSize+1))
 }

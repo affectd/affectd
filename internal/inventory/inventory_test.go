@@ -80,6 +80,34 @@ func TestInventoryNpm(t *testing.T) {
 	}
 }
 
+// Files crafted to hide a package either give its name or an error.
+func TestInventoryNpmCrafted(t *testing.T) {
+	const yarn1, yarn4 = "yarn-1/yarn.lock", "yarn-4/yarn.lock"
+	res := scanDir(t, filepath.Join("..", "..", "testdata", "fixtures", "npm-crafted"))
+	assertPackages(t, res.Packages, []Package{
+		{NPM, "evil-escaped", "6.6.6", []string{yarn1}},
+		{NPM, "evil-resolution", "6.6.6", []string{yarn4}},
+		{NPM, "evil-second-name", "6.6.6", []string{yarn1}},
+		{NPM, "evil-tag", "6.6.6", []string{yarn4}},
+		{NPM, "evil-two-versions", "6.6.6", []string{yarn1}},
+		{NPM, "safe", "6.6.6", []string{yarn1, yarn4}},
+	})
+	assertErrors(t, res, map[string]error{yarn1: ErrIncomplete})
+}
+
+// assertErrors checks that res has exactly one error for each path in want.
+func assertErrors(t *testing.T, res *Result, want map[string]error) {
+	t.Helper()
+	if len(res.Errors) != len(want) {
+		t.Errorf("Errors = %v, want %v", res.Errors, want)
+	}
+	for _, e := range res.Errors {
+		if err := want[e.Path]; err == nil || !errors.Is(e, err) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
 func assertPackages(t *testing.T, got, want []Package) {
 	t.Helper()
 	if slices.EqualFunc(got, want, equalPackage) {

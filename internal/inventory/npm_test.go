@@ -176,24 +176,6 @@ func TestInventoryNpmTextLimits(t *testing.T) {
 	})
 }
 
-// yarn always writes a version, so an entry without one is reported.
-func TestInventoryYarnWithoutVersion(t *testing.T) {
-	runNpmFileTests(t, []npmFileTest{
-		{"two spaces", "yarn.lock", "evil@^6.0.0:\n  version  \"6.6.6\"\n\nok@^1.0.0:\n  version \"1.0.0\"\n",
-			[]Package{{Ecosystem: NPM, Name: "evil"}, {Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrIncomplete},
-	})
-}
-
-// yarn never writes a chain of aliases, so a file with one is refused.
-func TestInventoryYarnAliasChain(t *testing.T) {
-	const entry = ":\n  version \"1.0.0\"\n"
-	runNpmFileTests(t, []npmFileTest{
-		{"aliases side by side", "yarn.lock", "\"a@npm:ok@^1.0.0, b@npm:ok@^1.0.0, c@npm:ok@^1.0.0\"" + entry,
-			[]Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, nil},
-		{"chain", "yarn.lock", "\"" + strings.Repeat("a@npm:", 9000) + "a@1.0.0\"" + entry, nil, ErrUnparsable},
-	})
-}
-
 // If the root itself can't be read there is no inventory, and a caller that
 // stored an empty one would lose what it knew.
 func TestInventoryUnreadableRoot(t *testing.T) {

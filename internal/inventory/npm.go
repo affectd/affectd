@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"path"
-	"slices"
 	"strings"
 
 	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
@@ -147,44 +146,6 @@ func blankSeparators(b []byte) {
 			b[i] = '_'
 		}
 	}
-}
-
-// errAliasChain means a yarn.lock names a package through a chain of aliases,
-// which yarn never writes.
-var errAliasChain = errors.New("yarn.lock has a chain of aliases")
-
-// maxAliases is how many aliases one yarn.lock name may go through. Real ones
-// go through at most one.
-const maxAliases = 3
-
-// yarnLockfile reads a yarn.lock with two checks: that no name goes through a
-// chain of aliases, and that every entry was read whole.
-type yarnLockfile struct{ fileExtractor }
-
-func (y yarnLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	b, err := io.ReadAll(input.Reader)
-	if err != nil {
-		return scalibrinv.Inventory{}, err
-	}
-	for line := range bytes.Lines(b) {
-		// An entry is named by what comes before the first comma.
-		first, _, _ := bytes.Cut(line, []byte(","))
-		if bytes.Count(first, []byte("@npm:")) > maxAliases {
-			return scalibrinv.Inventory{}, errAliasChain
-		}
-	}
-	r := &errReader{r: bytes.NewReader(b)}
-	in := *input
-	in.Reader = r
-	inv, err := y.fileExtractor.Extract(ctx, &in)
-	if err != nil {
-		return inv, err
-	}
-	unknown := func(p *extractor.Package) bool { return p.Version == "" }
-	if !r.eof || slices.ContainsFunc(inv.Packages, unknown) {
-		return inv, ErrIncomplete
-	}
-	return inv, nil
 }
 
 // errNoVersion means an installed package's package.json has no usable

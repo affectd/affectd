@@ -189,15 +189,20 @@ func TestInventoryCancelledDuringLastFile(t *testing.T) {
 // kept.
 func TestInventoryStoppedEarly(t *testing.T) {
 	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{"yarn.lock": "# yarn lockfile v1\n\n" +
-		"ok@^1.0.0:\n  version \"1.0.0\"\n\n" +
-		"# " + strings.Repeat("x", 70<<10) + "\n\n" +
-		"evil@^6.6.6:\n  version \"6.6.6\"\n"})
+	fakemachine.WriteFiles(t, dir, map[string]string{"a.lock": "ab"})
+	exs := []ecosystemExtractor{{fakeExtractor{name: "stops", wants: wantsFile("a.lock"),
+		extracts: func(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+			_, err := input.Reader.Read(make([]byte, 1))
+			return found("ok"), err
+		}}, NPM, 1 << 20}}
 
-	res := scanDir(t, dir)
+	res, err := scan(t.Context(), openRoot(t, dir), exs)
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	assertPackages(t, res.Packages, []Package{{NPM, "ok", "1.0.0", []string{"yarn.lock"}}})
-	if len(res.Errors) != 1 || res.Errors[0].Path != "yarn.lock" || !errors.Is(res.Errors[0], ErrIncomplete) {
-		t.Errorf("Errors = %v, want yarn.lock reported as incomplete", res.Errors)
+	assertPackages(t, res.Packages, []Package{{NPM, "ok", "1.0.0", []string{"a.lock"}}})
+	if len(res.Errors) != 1 || res.Errors[0].Path != "a.lock" || !errors.Is(res.Errors[0], ErrUnparsable) {
+		t.Errorf("Errors = %v, want a.lock reported as unparsable", res.Errors)
 	}
 }
