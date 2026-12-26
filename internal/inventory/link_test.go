@@ -1,8 +1,10 @@
 package inventory
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -218,6 +220,48 @@ func TestInventoryIncludeThroughLink(t *testing.T) {
 			assertOneError(t, res, "requirements.txt", tt.wantErr)
 		})
 	}
+}
+
+// Checking folders takes time, so a crafted file can't ask for any number of them
+// or go back and forth between two.
+func TestInventoryIncludeLimits(t *testing.T) {
+	const file = "requirements.txt"
+	folders := func(n int) string {
+		var lines strings.Builder
+		for i := range n {
+			fmt.Fprintf(&lines, "-r d%d/requirements.txt\n-r d%d/dev-requirements.txt\n", i, i)
+		}
+		return lines.String()
+	}
+	long := func(n int) string { return "-r a" + strings.Repeat("/", n-len("a"+file)) + file }
+	for _, tt := range []struct {
+		name, content string
+		wantErr       error
+	}{
+		// The folder that the file is in is checked too.
+		{"folders", "-r dev-requirements.txt\n" + folders(maxIncludeFolders-1), nil},
+		{"too many folders", "-r dev-requirements.txt\n" + folders(maxIncludeFolders), ErrIncomplete},
+		{"long path", long(maxIncludeLen), nil},
+		{"path too long", long(maxIncludeLen + 1), ErrIncomplete},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assertOneError(t, scanFile(t, file, tt.content), file, tt.wantErr)
+		})
+	}
+}
+
+// A virtual environment can be kept elsewhere and linked to.
+func TestInventoryVirtualEnvironmentLinked(t *testing.T) {
+	outside := t.TempDir()
+	dir := t.TempDir()
+	const metadata = "envs/x/lib/python3.12/site-packages/ok-1.0.dist-info/METADATA"
+	fakemachine.WriteFiles(t, dir, map[string]string{metadata: "Name: ok\nVersion: 1.0\n"})
+	writeLinks(t, dir, map[string]string{"a/.venv": outside, "b/venv": outside, "c/.venv": "../envs/x", "d/src": outside})
+
+	res := scanDir(t, dir)
+
+	assertPackages(t, res.Packages, []Package{{PyPI, "ok", "1.0", []string{metadata}}})
+	assertErrors(t, res, map[string]error{"a/.venv": ErrLinkNotFollowed, "b/venv": ErrLinkNotFollowed})
 }
 
 // pnpm and npm link to the folders of single packages. Those are ordinary.

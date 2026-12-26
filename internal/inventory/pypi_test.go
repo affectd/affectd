@@ -319,7 +319,7 @@ func TestInventoryPyPIPackagesRoot(t *testing.T) {
 	})
 	for _, name := range []string{
 		"lib/site-packages", "lib/site-packages/pkg", "lib/Dist-Packages", "lib/Dist-Packages/evil-6.6.6.dist-info",
-		"src/evil.egg-info", "src/evil-6.6.6-py3.12.egg/EGG-INFO",
+		"src/evil.egg-info", "src/evil-6.6.6-py3.12.egg", "src/evil-6.6.6-py3.12.egg/EGG-INFO",
 	} {
 		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
 			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
@@ -342,6 +342,15 @@ func TestInventoryZippedEggs(t *testing.T) {
 		{PyPI, "unnamed", "", []string{"lib/site-packages/unnamed.egg"}},
 	})
 	assertOneError(t, res, "lib/site-packages/unnamed.egg", ErrIncomplete)
+}
+
+// Older tools leave name.egg-link for a project installed in place. It holds the
+// path of the project, which can be anywhere.
+func TestInventoryEggLink(t *testing.T) {
+	const file = "lib/site-packages/foo-bar.egg-link"
+	res := scanFile(t, file, "/srv/foo\n.")
+	assertPackages(t, res.Packages, []Package{{PyPI, "foo-bar", "", []string{file}}})
+	assertOneError(t, res, file, ErrIncomplete)
 }
 
 func TestInventoryPipfileLock(t *testing.T) {
@@ -446,6 +455,10 @@ func TestInventoryRequirements(t *testing.T) {
 		{"ISO 8859-15 that is valid UTF-8", "# coding=iso-8859-15\n# \xe2\x80\x85six==1.16.0\n", six, nil},
 		// Here they are "\u2026", as in a comment on a pin.
 		{"Windows-1252", "# coding: cp1252\n# caf\xe9 \x85a==1\nsix==1.16.0\n", six, nil},
+		// Without a declared encoding pip takes the system's. It ends the comment
+		// here in one, and carries the option on to the pin in others.
+		{"undeclared encoding", "six==1.16.0\n# \x85--pre \\\na==1\n", six, ErrIncomplete},
+		{"undeclared encoding of a comment", "# caf\xe9\nsix==1.16.0\n", six, ErrIncomplete},
 		{"UTF-8 by name", "# coding: utf-8\n# \xe2\x80\x85a==1\nsix==1.16.0\n", six, nil},
 		{"UTF-7 after a vertical tab", "# coding:\vutf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
 		{"UTF-16 with two byte-order marks", "\xff\xfe" + utf16File(binary.LittleEndian), six, nil},
@@ -467,6 +480,10 @@ func TestInventoryRequirements(t *testing.T) {
 			[]Package{{PyPI, "a", "", []string{file}}, six[0]}, nil},
 		{"path", "six==1.16.0\n./a-1-py3-none-any.whl\n", six, ErrIncomplete},
 		{"archive", "six==1.16.0\na-1.tar.gz\n", six, ErrIncomplete},
+		{"version in the extras", "six==1.16.0\na[x==1]>2\n", six, ErrIncomplete},
+		{"garbled version", "six==1.16.0\na==1\u2003\u00e2\n", six, ErrIncomplete},
+		// The mark says that the file is UTF-8, whatever the comment says.
+		{"byte-order mark before another encoding", "\ufeff# coding: latin-1\n# \xe2\x80\x85a==1\nsix==1.16.0\n", six, nil},
 		{"archive with extras", "six==1.16.0\na-1-py3-none-any.whl[x]\n", six, ErrIncomplete},
 		{"archive with spaced extras", "six==1.16.0\na-1.tar.gz [x, y] ; python_version > '3'\n", six, ErrIncomplete},
 		{"archive named like a pin", "six==1.16.0\na==1.zip[x]\n", six, ErrIncomplete},

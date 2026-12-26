@@ -162,13 +162,6 @@ func insideInstalled(p string) bool {
 	return false
 }
 
-// inSitePackages reports whether the folder at path p is one that Python packages
-// are installed into, or is in one, or holds the metadata of one.
-func inSitePackages(p string) bool {
-	_, _, ok := distFolder(p)
-	return ok || isSitePackages(path.Base(p)) || isSitePackages(path.Base(path.Dir(p)))
-}
-
 // isSitePackages reports whether Python packages are installed into directories
 // of this name.
 func isSitePackages(dir string) bool {
@@ -189,9 +182,11 @@ func exactVersion(spec string) string {
 }
 
 var (
-	// pipfileName and pipfileSpec match what Pipenv writes.
+	// pipfileName matches a name as Pipenv writes it.
 	pipfileName = regexp.MustCompile(`^[\w.-]+$`)
-	pipfileSpec = regexp.MustCompile(`^[\w.!+*,<=>~ -]*$`)
+	// plainSpec matches constraints that hold nothing but operators and
+	// versions.
+	plainSpec = regexp.MustCompile(`^[\w.!+*,<=>~ -]*$`)
 )
 
 // pipfileLock reads Pipenv's Pipfile.lock. It covers every category, because a
@@ -258,7 +253,7 @@ func pipfileVersion(entry json.RawMessage) (version string, ok bool) {
 		return "", true
 	}
 	var spec string
-	if json.Unmarshal(fields["version"], &spec) != nil || !pipfileSpec.MatchString(spec) {
+	if json.Unmarshal(fields["version"], &spec) != nil || !plainSpec.MatchString(spec) {
 		return "", false
 	}
 	version = exactVersion(spec)
@@ -270,9 +265,9 @@ var dropBrackets = strings.NewReplacer("(", " ", ")", " ")
 var (
 	// directReference matches "name @ URL", and captures the name.
 	directReference = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)\s*(?:\[[^\[\]]*\]\s*)?@`)
-	// namedRequirement matches a package's name, its extras and the start of
-	// its constraints, and captures the name. A URL and a path don't match.
-	namedRequirement = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)\s*(?:\[[^\[\]]*\]\s*)?(?:[<=>!~,]|$)`)
+	// namedRequirement matches a package's name, its extras and its constraints,
+	// and captures the name and the constraints. A URL and a path don't match.
+	namedRequirement = regexp.MustCompile(`^([A-Za-z0-9][\w.-]*)\s*(?:\[[\w\s.,-]*\]\s*)?([<=>!~,].*)?$`)
 	// archiveName matches a file that pip installs if it exists. Extras can
 	// follow the name.
 	archiveName = regexp.MustCompile(`(?i)\.(?:whl|zip|tar|tar\.\w+|tgz|tbz|txz|tlz)\s*(?:\[[^\[\]]*\])?$`)
@@ -304,13 +299,13 @@ func (requirementsFile) Extract(_ context.Context, input *filesystem.ScanInput) 
 	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	text, err := decodeRequirements(b)
+	text, guessed, err := decodeRequirements(b, input.Reader.(*errReader).marked)
 	if err != nil {
 		return scalibrinv.Inventory{}, err
 	}
 	var (
 		inv         scalibrinv.Inventory
-		missed      bool // whether packages are listed that can't be followed
+		missed      = guessed // whether packages are listed that can't be followed
 		unpinned    bool
 		constrained bool // whether an unread file can pin what isn't pinned here
 	)
@@ -334,16 +329,15 @@ func (requirementsFile) Extract(_ context.Context, input *filesystem.ScanInput) 
 			missed = missed || !strings.Contains(line, ":")
 			continue
 		}
-		named, version := namedRequirement.FindStringSubmatch(line), exactVersion(line)
-		switch {
-		case named == nil || archiveName.MatchString(line) || strings.ContainsAny(line, `/\$`):
+		m := namedRequirement.FindStringSubmatch(line)
+		if m == nil || archiveName.MatchString(line) || !plainSpec.MatchString(m[2]) {
 			// A URL, a file or folder that pip installs if it exists, or a
 			// variable that pip fills in.
 			missed = true
-		case version == "":
+		} else if version := exactVersion(m[2]); version != "" {
+			inv.Packages = append(inv.Packages, &extractor.Package{Name: m[1], Version: version})
+		} else {
 			unpinned = true
-		default:
-			inv.Packages = append(inv.Packages, &extractor.Package{Name: named[1], Version: version})
 		}
 	}
 	if missed || unpinned && constrained {
@@ -366,21 +360,27 @@ var (
 // with "\n" for every line break. Windows PowerShell writes UTF-16, so
 // "pip freeze > requirements.txt" makes such a file there. An encoding that
 // hides text from a reader who expects ASCII, such as UTF-7, is refused.
-func decodeRequirements(b []byte) (string, error) {
-	var text string
+//
+// marked is whether the file had a UTF-8 byte-order mark, which isn't in b. Then
+// pip ignores an encoding that a comment declares.
+//
+// If the file declares no encoding and isn't UTF-8, pip takes the one that the
+// system is set to. The text is then a guess: lines can end elsewhere.
+func decodeRequirements(b []byte, marked bool) (text string, guessed bool, err error) {
 	switch {
-	case bytes.HasPrefix(b, []byte("\xef\xbb\xbf")):
-		text = string(b[3:])
 	case bytes.HasPrefix(b, []byte("\xff\xfe")):
 		text = decodeUTF16(b[2:], binary.LittleEndian)
 	case bytes.HasPrefix(b, []byte("\xfe\xff")):
 		text = decodeUTF16(b[2:], binary.BigEndian)
 	default:
-		coding := declaredCoding(b)
+		var coding string
+		if !marked {
+			coding = declaredCoding(b)
+		}
 		switch {
 		case coding == "" || utf8Coding.MatchString(coding):
-			text = string(b)
-			if !utf8.Valid(b) {
+			text, guessed = string(b), !utf8.Valid(b)
+			if guessed {
 				text = decodeLatin1(b)
 			}
 		case latinCoding.MatchString(coding):
@@ -389,16 +389,16 @@ func decodeRequirements(b []byte) (string, error) {
 			// Byte 0x85 ends a line in Latin-1, but not here.
 			text = strings.ReplaceAll(decodeLatin1(b), "\u0085", "\u2026")
 		default:
-			return "", errEncoding
+			return "", false, errEncoding
 		}
 	}
 	// UTF-32 and UTF-16 without a byte-order mark are full of zeros.
 	if strings.Contains(text, "\x00") {
-		return "", errEncoding
+		return "", false, errEncoding
 	}
 	// Python drops a second mark from UTF-16.
 	text = strings.TrimLeft(text, "\ufeff")
-	return strings.Map(plainNewline, strings.ReplaceAll(text, "\r\n", "\n")), nil
+	return strings.Map(plainNewline, strings.ReplaceAll(text, "\r\n", "\n")), guessed, nil
 }
 
 // declaredCoding returns the encoding that a comment in the first two lines of b
@@ -638,6 +638,12 @@ func (f distFolders) visit(p string, d fs.DirEntry) {
 	}
 }
 
+// isVirtualEnv reports whether projects keep their virtual environment in a folder
+// of this name.
+func isVirtualEnv(base string) bool {
+	return strings.EqualFold(base, ".venv") || strings.EqualFold(base, "venv")
+}
+
 // cutSuffixFold is strings.CutSuffix ignoring case.
 func cutSuffixFold(s, suffix string) (before string, found bool) {
 	i := len(s) - len(suffix)
@@ -663,7 +669,9 @@ func splitDist(dist string) (name, version string) {
 
 // zippedEgg reports a package that setup.py install left as one zip file,
 // such as site-packages/name-1.0-py3.12.egg, from which Python imports it. The
-// file's name says what it is, so the archive isn't opened.
+// file's name says what it is, so the archive isn't opened. It also reports the
+// name.egg-link that setup.py develop left, which leads to a project's folder.
+// That can be anywhere, so it isn't followed and the version isn't known.
 type zippedEgg struct{}
 
 func (zippedEgg) Name() string { return "affectd/pypi-zipped-egg" }
@@ -671,14 +679,16 @@ func (zippedEgg) Name() string { return "affectd/pypi-zipped-egg" }
 // FileRequired leaves out eggs elsewhere, which are downloads, as wheels are.
 func (zippedEgg) FileRequired(api filesystem.FileAPI) bool {
 	p := api.Path()
-	if !strings.EqualFold(path.Ext(p), ".egg") {
-		return false
-	}
-	return isSitePackages(path.Base(path.Dir(p)))
+	ext := path.Ext(p)
+	return (strings.EqualFold(ext, ".egg") || strings.EqualFold(ext, ".egg-link")) && isSitePackages(path.Base(path.Dir(p)))
 }
 
 func (zippedEgg) nameFromPath(p string) (name, version string) {
-	dist, _ := cutSuffixFold(path.Base(p), ".egg")
+	base := path.Base(p)
+	if name, ok := cutSuffixFold(base, ".egg-link"); ok {
+		return name, ""
+	}
+	dist, _ := cutSuffixFold(base, ".egg")
 	return splitDist(dist)
 }
 

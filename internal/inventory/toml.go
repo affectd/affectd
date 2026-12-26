@@ -47,6 +47,7 @@ func checkTOML(b []byte) error {
 	)
 	// enter adds a key or table name to path.
 	enter := func(name []byte) {
+		top := path == 0
 		parts := 1 + bytes.Count(name, []byte("."))
 		path += len(name) + parts*tomlPartLen
 		if bytes.ContainsAny(name, `"'`) {
@@ -54,7 +55,7 @@ func checkTOML(b []byte) error {
 			path += len(name)
 		}
 		cost += parts * tomlKeyCost(path)
-		err = checkTOMLKey(name)
+		err = checkTOMLKey(name, top)
 	}
 	b = trimTOMLMark(b)
 	for i := 0; i < len(b); i++ {
@@ -76,11 +77,6 @@ func checkTOML(b []byte) error {
 			path = outer[len(outer)-1]
 		case '=':
 			enter(b[start:i])
-			// In a uv.lock this is another name for the list of packages. uv
-			// only ever wrote it as tables, which uvPackages takes care of.
-			if err == nil && table == 0 && len(outer) == 1 && string(bytes.Trim(b[start:i], " \t\r\n\"'")) == "distribution" {
-				err = errTOMLKey
-			}
 			value = true
 		case '[', '{':
 			if len(outer) == 1 && !value {
@@ -137,7 +133,14 @@ func tomlKeyCost(path int) int { return 400 + 2*path }
 // checkTOMLKey refuses a key that differs only in case from one of those that
 // say what a package is. An escape can spell any letter, and no lockfile needs
 // one in a key.
-func checkTOMLKey(key []byte) error {
+//
+// It also refuses the key "distribution" at the top level, which top says key is
+// at. In a uv.lock that is another name for the list of packages, but uv only ever
+// wrote it as tables, which uvPackages takes care of.
+func checkTOMLKey(key []byte, top bool) error {
+	if top && string(bytes.Trim(key, " \t\r\n\"'")) == "distribution" {
+		return errTOMLKey
+	}
 	if bytes.IndexByte(key, '\\') >= 0 {
 		return errTOMLKey
 	}
