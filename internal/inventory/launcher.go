@@ -1,28 +1,33 @@
 package inventory
 
 import (
-	"path"
+	"cmp"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 )
 
-// MCPPackage is the package that a launcher such as npx downloads and runs as an
-// MCP server, if the server's entry leaves no doubt about it. It says what to look
-// up, and is never proof that a server is safe: a package can start any program,
-// and a project can have its own .npmrc, or an npx.cmd that Windows prefers.
+// MCPPackage is the package that a launcher such as npx is asked to run as an MCP
+// server, if nothing known in the server's entry can make it another one. It says
+// what to look up, and is never proof that a server is safe. What the entry
+// doesn't show can still change what runs: a program of the same name that is
+// already installed or in the project's own package.json, a project's .npmrc, a
+// launcher that the project brings, a folder mounted into a container, or an
+// environment variable that affectd doesn't know.
 type MCPPackage struct {
 	// Ecosystem is where the launcher gets its packages. It is empty if the
 	// command isn't a launcher that affectd knows. If Ecosystem is set and Name
-	// is empty, it is unknown which package runs.
+	// is empty, it is unknown which package runs. For Windows' cmd, a launcher's
+	// name anywhere in its arguments is enough for that.
 	Ecosystem Ecosystem
 	// Name is normalised like [Package.Name]. A Docker image's name is the short
 	// form that Docker prints, without "docker.io/" and "library/".
 	Name string
 	// Version is empty if the arguments don't name an exact one, as with a range
 	// or "latest" for npx. An image's is its digest, or else its tag, though a
-	// tag can be moved to another image. One that has a capital letter or a long
-	// hexadecimal number is left out, because it could be a credential.
+	// tag can be moved to another image. A version or tag that looks like a
+	// credential is left out.
 	Version string
 }
 
@@ -35,24 +40,26 @@ type launcher struct {
 	subcommand string   // what has to come first, if anything
 	flags      []string // options without a value
 	options    []string // options with a value
-	from       []string // options whose value is the package; the first argument is then its program
+	// value matches the values that the options may have. Any will do if it is nil.
+	value *regexp.Regexp
 	// parse splits the argument that names the package. The name is empty if
 	// the argument is anything else, such as a URL or a folder.
 	parse func(spec string) (name, version string)
 }
 
+// "--package" and "--from" aren't here, because the program to run then has an
+// argument of its own, and can be from the system or the project.
 var launchers = map[string]*launcher{
 	"npx": {
 		ecosystem: NPM,
 		flags:     []string{"-y", "--yes", "--no-install", "-q", "--quiet", "--offline", "--prefer-offline", "--prefer-online"},
-		from:      []string{"-p", "--package"},
 		parse:     parseNpmSpec,
 	},
 	"uvx": {
 		ecosystem: PyPI,
 		flags:     []string{"-q", "--quiet", "-v", "--verbose", "--isolated", "--offline", "-n", "--no-cache", "--refresh"},
 		options:   []string{"-p", "--python"},
-		from:      []string{"--from"},
+		value:     regexp.MustCompile(`^\d+(?:\.\d+)*$`), // a path would be to a program
 		parse:     parsePythonSpec,
 	},
 	"docker": {
@@ -62,7 +69,7 @@ var launchers = map[string]*launcher{
 		options: []string{
 			"-e", "--env", "--env-file", "-v", "--volume", "--mount", "--tmpfs", "-w", "--workdir", "-u", "--user",
 			"--network", "--net", "--add-host", "-p", "--publish", "--name", "-h", "--hostname", "-l", "--label",
-			"--pull", "--platform", "--entrypoint", "-m", "--memory", "--cpus", "--gpus", "--shm-size",
+			"--pull", "--platform", "-m", "--memory", "--cpus", "--gpus", "--shm-size",
 			"--cap-add", "--cap-drop", "--security-opt",
 		},
 		parse: parseImage,
@@ -85,40 +92,45 @@ func launchedPackage(program string, args []string) MCPPackage {
 		return MCPPackage{}
 	}
 	unknown := MCPPackage{Ecosystem: l.ecosystem}
-	spec, command := l.spec(args)
+	spec := l.spec(args)
 	if !sure || len(spec) > maxSpecLen {
 		return unknown
 	}
 	pkg, version := l.parse(spec)
-	if longHex.MatchString(pkg) {
+	if likeCredential(pkg) {
 		return unknown
 	}
-	pkg = l.ecosystem.normalize(pkg)
-	// Any other program could be from the system or the project, such as node with
-	// one of the project's files.
-	if command != "" && l.ecosystem.normalize(command) != path.Base(pkg) {
-		return unknown
-	}
-	isDigest := strings.HasPrefix(version, digestPrefix)
-	if version != strings.ToLower(version) || longHex.MatchString(version) && !isDigest {
+	if likeCredential(version) && !strings.HasPrefix(version, digestPrefix) {
 		version = ""
 	}
-	return MCPPackage{Ecosystem: l.ecosystem, Name: pkg, Version: version}
+	return MCPPackage{Ecosystem: l.ecosystem, Name: l.ecosystem.normalize(pkg), Version: version}
 }
 
-// longHex finds a number that is more likely a key or a UUID than part of a
-// name. The parsers also take no name with a capital letter. Few packages have
-// either, but many credentials do, and one could be in the wrong place. Others,
-// such as a short password, can't be told from a name.
-var longHex = regexp.MustCompile(`[0-9a-f]{12}`)
+// likeCredential reports whether s has a capital letter, or a long run of
+// letters and digits, as in a key or a UUID. Few packages have either, but most
+// credentials do, and one could be in the wrong place. Others, such as a
+// password in lower case, can't be told from a name.
+func likeCredential(s string) bool {
+	if s != strings.ToLower(s) {
+		return true
+	}
+	other := func(r rune) bool { return !strings.ContainsRune(lowerAlphanumeric, r) }
+	for run := range strings.FieldsFuncSeq(s, other) {
+		mixed := strings.ContainsAny(run, decimalDigits) && strings.Trim(run, decimalDigits) != ""
+		if mixed && (len(run) >= 20 || len(run) >= 12 && strings.Trim(run, hexDigits) == "") {
+			return true
+		}
+	}
+	return false
+}
 
 // absoluteProgram matches a program in a folder that doesn't depend on the
 // project. A backslash isn't a separator after a "/", so there it is part of a
 // name. dependentFolder finds what makes such a path depend on it after all, or
-// on another computer.
+// on a variable or another computer.
 var (
 	absoluteProgram = regexp.MustCompile(`^(?:/[^\\]*|[A-Za-z]:[\\/].*)$`)
-	dependentFolder = regexp.MustCompile(`^//|^/+proc/|[\\/]\.\.?[\\/]`)
+	dependentFolder = regexp.MustCompile(`^//|^/+proc/|[\\/]\.\.?[\\/]|[$%]`)
 )
 
 // launcherName returns the name of a program without its folder and Windows
@@ -135,14 +147,10 @@ func launcherName(program string) (name string, sure bool) {
 	return name, !cut && (base == program || absoluteProgram.MatchString(program) && !dependentFolder.MatchString(program))
 }
 
-// specialToCmd reports whether Windows' cmd may not pass r on as it is.
+// specialToCmd reports whether Windows' cmd may not pass r on as it is. It
+// splits arguments at a space, unless there are quotes around them.
 func specialToCmd(r rune) bool {
-	switch {
-	case '0' <= r && r <= '9', 'A' <= r && r <= 'Z', 'a' <= r && r <= 'z':
-		return false
-	default:
-		return !strings.ContainsRune(`@/\._:=+~-`, r)
-	}
+	return !unicode.IsLetter(r) && !strings.ContainsRune(decimalDigits+`@/\._:=+~-`, r)
 }
 
 // cmdLauncher returns the launcher that Windows' cmd starts with these arguments,
@@ -151,13 +159,21 @@ func specialToCmd(r rune) bool {
 // than one command, sure is false, and name is the first launcher among them.
 func cmdLauncher(args []string) (name string, rest []string, sure bool) {
 	if len(args) > 1 && strings.EqualFold(args[0], "/c") {
-		words := args[1:]
+		words := slices.Clone(args[1:])
 		if len(words) == 1 {
 			words = strings.Split(words[0], " ")
 		}
+		plain := true
+		for i, word := range words {
+			plain = plain && !strings.ContainsFunc(strings.ReplaceAll(word, " ", ""), specialToCmd)
+			if strings.Contains(word, " ") {
+				// Whether it has quotes around it depends on the tool. That only
+				// matters before the package, where "" makes it unknown.
+				words[i] = ""
+			}
+		}
 		name, sure = launcherName(words[0])
-		_, known := launchers[name]
-		if known && !slices.ContainsFunc(words, func(w string) bool { return w == "" || strings.ContainsFunc(w, specialToCmd) }) {
+		if _, known := launchers[name]; known && plain {
 			return name, words[1:], sure
 		}
 	}
@@ -173,11 +189,10 @@ func cmdLauncher(args []string) (name string, rest []string, sure bool) {
 }
 
 // spec returns the argument that names the package, or "" if that isn't clear.
-// command is the program to run from it, if that has an argument of its own.
-func (l *launcher) spec(args []string) (spec, command string) {
+func (l *launcher) spec(args []string) string {
 	if l.subcommand != "" {
 		if len(args) == 0 || args[0] != l.subcommand {
-			return "", ""
+			return ""
 		}
 		args = args[1:]
 	}
@@ -191,25 +206,15 @@ func (l *launcher) spec(args []string) (spec, command string) {
 			continue
 		}
 		option, value, rest := cutOption(args)
-		args = rest
-		switch {
-		case value == "":
-			return "", ""
-		case slices.Contains(l.options, option):
-		case slices.Contains(l.from, option) && spec == "":
-			spec = value
-		default:
-			return "", "" // unknown, or a second package
+		if value == "" || !slices.Contains(l.options, option) || l.value != nil && !l.value.MatchString(value) {
+			return ""
 		}
+		args = rest
 	}
-	switch {
-	case len(args) == 0 || args[0] == "":
-		return "", ""
-	case spec != "":
-		return spec, args[0]
-	default:
-		return args[0], ""
+	if len(args) == 0 {
+		return ""
 	}
+	return args[0]
 }
 
 // cutOption splits the option and its value off args. The value is empty if there
@@ -236,7 +241,7 @@ var (
 
 	pythonSpec = regexp.MustCompile(`^([a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)(?:\[[a-z0-9,_-]*\])?(?:(@|==)(` + pythonVersion + `|latest)|(?:[<>=!~]=?[0-9a-z.*!]+,?)+)?$`)
 	// interpreter matches the names that uvx takes for Python itself.
-	interpreter = regexp.MustCompile(`^(?:c?python|pypy|graalpy)[0-9tw]*$`)
+	interpreter = regexp.MustCompile(`^(?:c?python|cp|pypy|pp|graalpy|gp|pyodide)[0-9tw-]*$`)
 
 	// imageSpec's groups are the name, the tag and the digest.
 	imageSpec = regexp.MustCompile(`^((?:(?:localhost|[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9-]+:\d+|[a-z0-9-]+(?:\.[a-z0-9-]+)+:\d+)/)?` +
@@ -247,8 +252,12 @@ var (
 )
 
 const (
+	decimalDigits     = "0123456789"
+	hexDigits         = decimalDigits + "abcdef"
+	lowerAlphanumeric = hexDigits + "ghijklmnopqrstuvwxyz"
+
 	digestPrefix = "sha256:"
-	// npm takes anything else for a tag, also a number over 2^53.
+	// npm takes a number over 2^53 for a tag, so these have at most 15 digits.
 	npmNumber     = `(?:0|[1-9]\d{0,14})`
 	npmPrerelease = `(?:` + npmNumber + `|\d*[A-Za-z-][0-9A-Za-z-]*)`
 	pythonVersion = `(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc|\.post|\.dev)\d+)*`
@@ -285,12 +294,20 @@ func parseImage(spec string) (name, version string) {
 	if m == nil || imageID.MatchString(spec) {
 		return "", ""
 	}
-	name = strings.TrimPrefix(strings.TrimPrefix(m[1], "index.docker.io/"), "docker.io/")
+	name, version = m[1], cmp.Or(m[3], m[2])
+	for _, hub := range []string{"index.docker.io/", "docker.io/"} {
+		short, ok := strings.CutPrefix(name, hub)
+		if !ok {
+			continue
+		}
+		if folder, _, ok := strings.Cut(short, "/"); ok && (folder == "localhost" || strings.Contains(folder, ".")) {
+			return "", "" // it would look like an image of another registry
+		}
+		name = short
+		break
+	}
 	if short := strings.TrimPrefix(name, "library/"); !strings.Contains(short, "/") {
 		name = short
 	}
-	if m[3] != "" {
-		return name, m[3]
-	}
-	return name, m[2]
+	return name, version
 }

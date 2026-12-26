@@ -423,7 +423,7 @@ func TestParseMCPConfigTooMuchEnvironment(t *testing.T) {
 	for _, tt := range []struct {
 		text    int
 		wantErr error
-	}{{27, nil}, {26, ErrIncomplete}, {16, ErrIncomplete}, {4, ErrIncomplete}} {
+	}{{29, nil}, {28, ErrIncomplete}, {17, ErrIncomplete}, {4, ErrIncomplete}} {
 		limits := mcpLimits{servers: 1, text: tt.text}
 		_, err := parseMCPConfig(t.Context(), []byte(config), "mcp.json", &limits)
 		if !errors.Is(err, tt.wantErr) {
@@ -642,6 +642,7 @@ func TestInventoryMCPLinks(t *testing.T) {
 		{"Claude Code's folder outside", ".claude", outside, nil, errs{".claude": ErrLinkNotFollowed}},
 
 		{"program", ".local/bin/claude", filepath.Join(outside, "mcp.json"), nil, nil},
+		{"other program", ".local/bin/devin", filepath.Join(outside, "mcp.json"), nil, nil},
 		{"configuration in bin", "bin/.mcp.json", "../dotfiles/renamed", server("bin/.mcp.json"), nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

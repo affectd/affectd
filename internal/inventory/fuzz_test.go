@@ -379,8 +379,8 @@ func FuzzExtractMCP(f *testing.F) {
 // FuzzMCPSecret puts a secret, with anything around it, everywhere that a
 // configuration can hold one. It must never get into the result or an error.
 func FuzzMCPSecret(f *testing.F) {
-	// Most credentials have capital letters, are hexadecimal, or both.
-	secrets := []string{"FAKE-npm-token-0000", "fa4e0000fa4e0000fa4e0000fa4e0000"}
+	// With capital letters, in hexadecimal, and with neither.
+	secrets := []string{"FAKE-npm-token-0000", "fa4e0000fa4e0000fa4e0000fa4e0000", "0fake0token0with0thirty0chars0"}
 	for _, around := range [][2]string{
 		{"", ""}, {"Bearer ", ""}, {"--api-key=", ""}, {"--token ", " -y"}, {"-e KEY=", " image"},
 		{"postgres://user:", "@db.example.com/x"}, {"@", "@"}, {"/", "/"}, {"?key=", "#"}, {"\"", "\\"},
@@ -439,9 +439,9 @@ func serversWithSecret(before, secret, after string) map[string]any {
 		},
 	}
 	// A launcher's package is recorded, and the secret can be in its place.
-	for program, start := range map[string][]string{"npx": {"-y"}, "uvx": {"--from"}, "docker": {"run", "--rm"}, "cmd": {"/c", "npx"}} {
-		servers[program] = map[string]any{"command": program, "args": append(slices.Clone(start), value, value)}
-		servers[program+" with a version"] = map[string]any{"command": program, "args": append(slices.Clone(start), "server@"+value, "server")}
+	for program, start := range map[string][]string{"npx": {"-y"}, "uvx": {"-q"}, "docker": {"run", "--rm"}, "cmd": {"/c", "npx"}} {
+		servers[program] = map[string]any{"command": program, "args": append(slices.Clone(start), value)}
+		servers[program+" with a version"] = map[string]any{"command": program, "args": append(slices.Clone(start), "server@"+value)}
 	}
 	// These end the user name and password, or the default value, so what
 	// follows isn't in the same place any more.

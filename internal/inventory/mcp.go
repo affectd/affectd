@@ -388,12 +388,12 @@ func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 	p.limits.servers--
 	e, err := p.entry()
 	for _, s := range []string{name, e.command, e.url, e.serverURL} {
-		if len(s) <= maxMCPValueSize {
-			p.limits.text -= len(s)
+		if len(s) > maxMCPValueSize {
+			continue
 		}
-	}
-	if p.limits.text < 0 {
-		return nil, ErrIncomplete
+		if err := p.countText(len(s)); err != nil {
+			return nil, err
+		}
 	}
 	server := MCPServer{Name: mcpName(name), Project: project}
 	var servers []MCPServer
@@ -432,8 +432,8 @@ func (p *mcpParser) entry() (mcpEntry, error) {
 			var changes bool
 			changes, err = p.changesLauncher()
 			known = known && !changes
-		case "cwd", "envFile":
-			// The settings that a launcher reads can be there.
+		case "cwd", "envFile", "__proto__":
+			// The settings that a launcher reads can be there, or any other field.
 			known = false
 			err = p.dec.SkipValue()
 		case "url":
@@ -474,7 +474,7 @@ func (p *mcpParser) arguments() ([]string, error) {
 		}
 		arg, err := p.text()
 		if err == nil {
-			err = p.take(arg)
+			err = p.countText(len(arg))
 		}
 		if err != nil {
 			return nil, err
@@ -488,23 +488,26 @@ func (p *mcpParser) arguments() ([]string, error) {
 	return args, err
 }
 
-// take takes text that is looked at from what may still be.
-func (p *mcpParser) take(text string) error {
-	if p.limits.text -= len(text); p.limits.text < 0 {
+// countText counts n bytes towards the limit for the text that is looked at.
+func (p *mcpParser) countText(n int) error {
+	if p.limits.text -= n; p.limits.text < 0 {
 		return ErrIncomplete
 	}
 	return nil
 }
 
-// The environment variables, in lower case, that can change which launcher runs
-// or what it does: by its options, by where it finds itself and its settings, or
-// by code that is loaded into it.
+// The environment variables, in lower case, that are known to change which
+// launcher runs or what it does: by its options, by where it finds itself, its
+// settings and its cache, by code that is loaded into it, or by which registry it
+// trusts.
 var (
 	launcherPrefixes  = []string{"npm_config_", "uv_", "docker_", "xdg_", "ld_", "dyld_"}
 	launcherVariables = map[string]bool{
 		"path": true, "pathext": true, "comspec": true,
-		"home": true, "homedrive": true, "homepath": true, "userprofile": true, "appdata": true,
-		"node_options": true, "pythonpath": true, "pythonhome": true,
+		"home": true, "homedrive": true, "homepath": true, "userprofile": true, "appdata": true, "localappdata": true,
+		"prefix": true, "destdir": true, // npm's own folder, and what is before it
+		"node_options": true, "pythonpath": true, "pythonhome": true, "bash_env": true,
+		"node_extra_ca_certs": true, "node_tls_reject_unauthorized": true, "ssl_cert_file": true, "ssl_cert_dir": true,
 	}
 )
 
@@ -515,7 +518,7 @@ func (p *mcpParser) changesLauncher() (changes bool, err error) {
 		return false, p.dec.SkipValue()
 	}
 	err = p.members(func(name string) error {
-		if err := p.take(name); err != nil {
+		if err := p.countText(len(name) + 1); err != nil {
 			return err
 		}
 		name = strings.ToLower(name)
