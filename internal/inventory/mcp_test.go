@@ -637,6 +637,9 @@ func TestInventoryMCPLinks(t *testing.T) {
 		{"versions of a Cursor plugin", ".cursor/plugins/cache/m/p", "../../../../dotfiles/empty", nil, errs{".cursor/plugins/cache/m/p": ErrLinkNotFollowed}},
 		{"Cursor plugin in bin", ".cursor/plugins/cache/m/bin/v", "../../../../../dotfiles/full", server(".cursor/plugins/cache/m/bin/v/mcp.json"), nil},
 		{"versions of a Cursor plugin in bin", ".cursor/plugins/cache/bin/claude", "../../../../dotfiles/empty", nil, errs{".cursor/plugins/cache/bin/claude": ErrLinkNotFollowed}},
+		// The scan doesn't look for packages behind these.
+		{"packages beside Cursor plugins", ".cursor/plugins/cache/m/p/node_modules", "../../../../../dotfiles/full", server(".cursor/plugins/cache/m/p/node_modules/mcp.json"), errs{".cursor/plugins/cache/m/p/node_modules": ErrLinkNotFollowed}},
+		{"requirements beside Cursor plugins", ".cursor/plugins/cache/m/p/requirements.txt", "../../../../../dotfiles/renamed", nil, errs{".cursor/plugins/cache/m/p/requirements.txt": ErrLinkNotFollowed}},
 		{"folder in bin", "bin/.codeium", "../dotfiles/full", server("bin/.codeium/mcp_config.json"), nil},
 		{"Claude Code's folder", ".claude", "dotfiles/empty", nil, nil},
 		{"Claude Code's folder outside", ".claude", outside, nil, errs{".claude": ErrLinkNotFollowed}},

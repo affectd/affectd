@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,6 +105,11 @@ func TestInstalledDist(t *testing.T) {
 		{"foo-1.0.dist-info/RECORD", false, "", ""},
 		{"foo-1.0.dist-info/licenses/METADATA", false, "", ""},
 		{"foo-1.0.egg-info/requires.txt", false, "", ""},
+		// Python reads either file in any of these folders.
+		{"foo-1.0.dist-info/PKG-INFO", true, "foo", "1.0"},
+		{"foo-1.0.egg-info/METADATA", true, "foo", "1.0"},
+		{"foo-1.0-py3.12.egg/EGG-INFO/METADATA", true, "foo", "1.0"},
+		{"site-packages/foo-1.0.dist-info", true, "foo", "1.0"}, // a single file
 		{"foo-1.0/PKG-INFO", false, "", ""},
 		{"METADATA", false, "", ""},
 		{"foo-1.0-py3-none-any.whl", false, "", ""},
@@ -262,6 +268,65 @@ func TestInventoryPyPIInstalledFolderCase(t *testing.T) {
 	}
 }
 
+// Python finds an installed package by its folder's name, whatever is in it.
+func TestInventoryInstalledFolder(t *testing.T) {
+	const folder = "foo_bar-1.0.dist-info"
+	pkg := func(name, version, location string) []Package {
+		return []Package{{PyPI, name, version, []string{location}}}
+	}
+	for _, tt := range []struct {
+		name, file, content string
+		want                []Package
+		wantErr             error
+	}{
+		{"only RECORD", folder + "/RECORD", "", pkg("foo-bar", "1.0", folder), nil},
+		{"folder in another case", "Foo.Bar-1.0.DIST-INFO/RECORD", "", pkg("foo-bar", "1.0", "Foo.Bar-1.0.DIST-INFO"), nil},
+		{"metadata in a folder below", folder + "/licenses/METADATA", "", pkg("foo-bar", "1.0", folder), nil},
+		{"folder named METADATA", folder + "/METADATA/x", "", pkg("foo-bar", "1.0", folder), nil},
+		{"egg-info", "src/foo_bar.egg-info/SOURCES.txt", "", pkg("foo-bar", "", "src/foo_bar.egg-info"), nil},
+		{"egg", "foo_bar-1.0-py3.12.egg/EGG-INFO/top_level.txt", "", pkg("foo-bar", "1.0", "foo_bar-1.0-py3.12.egg/EGG-INFO"), nil},
+		{"PKG-INFO in dist-info", folder + "/PKG-INFO", "Name: foo-bar\nVersion: 1.0\n", pkg("foo-bar", "1.0", folder+"/PKG-INFO"), nil},
+		{"METADATA in egg-info", "foo_bar.egg-info/METADATA", "Name: foo-bar\nVersion: 1.0\n", pkg("foo-bar", "1.0", "foo_bar.egg-info/METADATA"), nil},
+		{"dist-info as a file", folder, "Name: foo-bar\nVersion: 1.0\n", pkg("foo-bar", "1.0", folder), nil},
+		{"broken PKG-INFO", folder + "/PKG-INFO", "", pkg("foo-bar", "1.0", folder+"/PKG-INFO"), ErrUnparsable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, tt.file, tt.content)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, tt.file, tt.wantErr)
+		})
+	}
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "lib", folder), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, pkg("foo-bar", "1.0", "lib/"+folder))
+	assertOneError(t, res, "", nil)
+}
+
+// In such a root the scan would miss zipped eggs, and take what a package ships
+// for the user's own.
+func TestInventoryPyPIPackagesRoot(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"lib/site-packages/evil-6.6.6-py3.12.egg":       "not opened",
+		"lib/site-packages/pkg/poetry.lock":             "[[package]]\nname = \"six\"\nversion = \"1.16.0\"\n",
+		"lib/Dist-Packages/evil-6.6.6.dist-info/RECORD": "",
+		"src/evil.egg-info/PKG-INFO":                    "Name: evil\nVersion: 6.6.6\n",
+		"src/evil-6.6.6-py3.12.egg/EGG-INFO/PKG-INFO":   "Name: evil\nVersion: 6.6.6\n",
+	})
+	for _, name := range []string{
+		"lib/site-packages", "lib/site-packages/pkg", "lib/Dist-Packages", "lib/Dist-Packages/evil-6.6.6.dist-info",
+		"src/evil.egg-info", "src/evil-6.6.6-py3.12.egg", "src/evil-6.6.6-py3.12.egg/EGG-INFO",
+	} {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
+	}
+}
+
 func TestInventoryZippedEggs(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
@@ -277,6 +342,15 @@ func TestInventoryZippedEggs(t *testing.T) {
 		{PyPI, "unnamed", "", []string{"lib/site-packages/unnamed.egg"}},
 	})
 	assertOneError(t, res, "lib/site-packages/unnamed.egg", ErrIncomplete)
+}
+
+// Older tools leave name.egg-link for a project installed in place. It holds the
+// path of the project, which can be anywhere.
+func TestInventoryEggLink(t *testing.T) {
+	const file = "lib/site-packages/foo-bar.egg-link"
+	res := scanFile(t, file, "/srv/foo\n.")
+	assertPackages(t, res.Packages, []Package{{PyPI, "foo-bar", "", []string{file}}})
+	assertOneError(t, res, file, ErrIncomplete)
 }
 
 func TestInventoryPipfileLock(t *testing.T) {
@@ -310,6 +384,10 @@ func TestInventoryPipfileLock(t *testing.T) {
 		{"extra in the name", `{"default":{"six":{"version":"==1.16.0"},"a[b]":{"version":"==1"}}}`, six, ErrIncomplete},
 		{"archive with a version", `{"default":{"six":{"version":"==1.16.0","file":"https://example.com/a-1-py3-none-any.whl"}}}`, six, ErrIncomplete},
 		{"archive", `{"default":{"six":{"version":"==1.16.0"},"a":{"file":"https://example.com/a-1-py3-none-any.whl"}}}`, unknown, nil},
+		// Pipenv installs from the repository or folder, whatever the version says.
+		{"Git repository with a version", `{"default":{"six":{"version":"==1.16.0"},"a":{"git":"https://example.com/a.git","version":"==1"}}}`, unknown, nil},
+		{"Mercurial repository with a version", `{"default":{"six":{"version":"==1.16.0"},"a":{"hg":null,"version":"==1"}}}`, unknown, nil},
+		{"folder with a version", `{"default":{"six":{"version":"==1.16.0"},"a":{"path":"./a","version":"==1"}}}`, unknown, nil},
 		{"repository", `{"default":{"six":{"version":"==1.16.0"},"a":{"git":"https://user:FAKE-token-0000@example.com/a.git","ref":"0"}}}`, unknown, nil},
 	}
 	for _, tt := range tests {
@@ -358,18 +436,30 @@ func TestInventoryRequirements(t *testing.T) {
 		{"includes a URL", "-r https://example.com/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
 		{"includes a variable", "-r ${X}/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
 		{"includes a file in a package", "-r node_modules/x/requirements.txt\nsix==1.16.0\n", six, ErrIncomplete},
-		{"name too long", "six==1.16.0\n" + strings.Repeat("x", 70<<10) + "==1.0\n", nil, ErrUnparsable},
+		{"name too long", "six==1.16.0\n" + strings.Repeat("x", 70<<10) + "==1.0\n", six, ErrUnparsable},
 		{"other constraints", "six<2,==1.16.0,!=1.15\n", six, nil},
 		{"brackets", "six (==1.16.0) ; python_version == '3.12'\n", six, nil},
 		{"only the marker is exact", "six>=1 ; python_version == '3.12'\n", nil, nil},
 		{"continued", "six\\\n==1.16.0 \\\n  --hash=sha256:FAKE0000\n", six, nil},
 		{"a comment ends a continued line", "six==1.16.0 \\\n# a comment \\\na>=1\n", six, nil},
 		{"variable", "six==1.16.0\na==${X}\n", six, ErrIncomplete},
-		{"unknown syntax", "six==1.16.0\na>1,==2\n", six, ErrIncomplete},
+		{"variable after a pin", "six==1.16.0\na==1 ${X}\n", six, ErrIncomplete},
+		{"exact constraint after another", "six==1.16.0\na>1,==2\n", []Package{{PyPI, "a", "2", []string{file}}, six[0]}, nil},
+		{"syntax that pip rejects", "six==1.16.0\na b==1\n", six, ErrIncomplete},
 		{"other white space", "\u00a0-r\x1fbase.txt\nsix==1.16.0\x1f# comment\n", six, ErrIncomplete},
 		{"UTF-7", "# coding: utf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
 		{"UTF-32", "\xff\xfe\x00\x00s\x00\x00\x00", nil, ErrUnparsable},
 		{"Latin-1", "# coding: latin-1\n# caf\xe9\x85six==1.16.0\n", six, nil},
+		// These bytes are a dash and more in UTF-8, but end a line in Latin-1.
+		{"Latin-1 that is valid UTF-8", "# coding: latin-1\n# \xe2\x80\x85six==1.16.0\n", six, nil},
+		{"ISO 8859-15 that is valid UTF-8", "# coding=iso-8859-15\n# \xe2\x80\x85six==1.16.0\n", six, nil},
+		// Here they are "\u2026", as in a comment on a pin.
+		{"Windows-1252", "# coding: cp1252\n# caf\xe9 \x85a==1\nsix==1.16.0\n", six, nil},
+		// Without a declared encoding pip takes the system's. It ends the comment
+		// here in one, and carries the option on to the pin in others.
+		{"undeclared encoding", "six==1.16.0\n# \x85--pre \\\na==1\n", six, ErrIncomplete},
+		{"undeclared encoding of a comment", "# caf\xe9\nsix==1.16.0\n", six, ErrIncomplete},
+		{"UTF-8 by name", "# coding: utf-8\n# \xe2\x80\x85a==1\nsix==1.16.0\n", six, nil},
 		{"UTF-7 after a vertical tab", "# coding:\vutf-7\nsix+AD0APQ-1.16.0\n", nil, ErrUnparsable},
 		{"UTF-16 with two byte-order marks", "\xff\xfe" + utf16File(binary.LittleEndian), six, nil},
 		{"a comment doesn't continue", "six==1.16.0\\\n# a comment \\\na==1\n",
@@ -390,7 +480,25 @@ func TestInventoryRequirements(t *testing.T) {
 			[]Package{{PyPI, "a", "", []string{file}}, six[0]}, nil},
 		{"path", "six==1.16.0\n./a-1-py3-none-any.whl\n", six, ErrIncomplete},
 		{"archive", "six==1.16.0\na-1.tar.gz\n", six, ErrIncomplete},
+		{"version in the extras", "six==1.16.0\na[x==1]>2\n", six, ErrIncomplete},
+		{"garbled version", "six==1.16.0\na==1\u2003\u00e2\n", six, ErrIncomplete},
+		// The mark says that the file is UTF-8, whatever the comment says.
+		{"byte-order mark before another encoding", "\ufeff# coding: latin-1\n# \xe2\x80\x85a==1\nsix==1.16.0\n", six, nil},
+		{"archive with extras", "six==1.16.0\na-1-py3-none-any.whl[x]\n", six, ErrIncomplete},
+		{"archive with spaced extras", "six==1.16.0\na-1.tar.gz [x, y] ; python_version > '3'\n", six, ErrIncomplete},
+		{"archive named like a pin", "six==1.16.0\na==1.zip[x]\n", six, ErrIncomplete},
+		{"folder named like a pin", "six==1.16.0\na>1,==2/b\n", six, ErrIncomplete},
+		{"folder after another white space", "six==1.16.0\na==1\u00a0-b/c\n", six, ErrIncomplete},
+		{"archive named like a URL", "six==1.16.0\na@b-1.zip\n", []Package{{PyPI, "a", "", []string{file}}, six[0]}, ErrIncomplete},
+		{"editable repository", "-e git+https://example.com/a.git#egg=a\nsix==1.16.0\n", six, ErrIncomplete},
+		{"editable repository without a space", "-egit+https://example.com/a.git\nsix==1.16.0\n", six, ErrIncomplete},
+		{"long option for an editable repository", "--editable=git+ssh://git@example.com/a.git\nsix==1.16.0\n", six, ErrIncomplete},
+		{"short form of the long option", "--edit \"git+https://example.com/a.git\"\nsix==1.16.0\n", six, ErrIncomplete},
+		{"editable repository after another option", "--pre -e git+https://example.com/a.git\nsix==1.16.0\n", six, ErrIncomplete},
+		{"editable variable", "-e ${X}\nsix==1.16.0\n", six, ErrIncomplete},
+		{"named editable repository", "-e \"a[b] @ git+https://user:FAKE-token-0000@example.com/a.git@v1\"\nsix==1.16.0\n", six, ErrIncomplete},
 		// The user's own project.
+		{"editable folder", "-e ./libs/a --config-settings x=y\n--editable=../b\nsix==1.16.0\n", six, nil},
 		{"editable", "-e .\n-e \".[dev]\"\nsix==1.16.0\n", six, nil},
 		// The constraints file can hold the version of what isn't pinned here.
 		{"constraints on an unpinned package", "a\n-c constraints.txt\nsix==1.16.0\n", six, ErrIncomplete},
@@ -434,7 +542,10 @@ func TestInventoryRequirementsIncludeOnlyInOptions(t *testing.T) {
 		"notes==6.6.6":     "victim==0.1\nother>=3\n",
 	})
 	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}})
+	assertPackages(t, res.Packages, []Package{
+		{PyPI, "a", "2", []string{"requirements.txt"}},
+		{PyPI, "six", "1.16.0", []string{"requirements.txt"}},
+	})
 	assertOneError(t, res, "requirements.txt", ErrIncomplete)
 }
 
@@ -442,6 +553,35 @@ func TestInventoryRequirementsIncludeOnlyInOptions(t *testing.T) {
 func TestInventoryRequirementsNameCase(t *testing.T) {
 	res := scanFile(t, "Requirements.txt", "six==1.16.0\n")
 	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"Requirements.txt"}}})
+}
+
+// The first versions of uv wrote [[distribution]], and it still reads that as
+// [[package]].
+func TestInventoryUVDistributions(t *testing.T) {
+	const file = "uv.lock"
+	evil := []Package{{PyPI, "evil", "6.6.6", []string{file}}}
+	const entry = "\nname = \"evil\"\nversion = \"6.6.6\"\n"
+	for _, tt := range []struct {
+		name, content string
+		want          []Package
+		wantErr       error
+	}{
+		{"distribution", "version = 1\n[[distribution]]" + entry + "[distribution.metadata]\nx = 1\n[[distribution.wheels]]\nurl = \"x\"\n", evil, nil},
+		{"quoted and spaced", " [[ 'distribution' ]] # x" + entry + "[ \"distribution\" . metadata]\nx = 1\n", evil, nil},
+		{"beside package", "[[package]]\nname = \"a\"\nversion = \"1\"\n[[distribution]]" + entry,
+			[]Package{{PyPI, "a", "1", []string{file}}, evil[0]}, nil},
+		// uv never writes these.
+		{"inline", "distribution = [{ name = \"evil\", version = \"6.6.6\" }]\n", nil, ErrUnparsable},
+		{"inline and quoted", "x = [\n[1],\n]\n\"distribution\" = [{ name = \"evil\", version = \"6.6.6\" }]\n", nil, ErrUnparsable},
+		// An extra can have that name.
+		{"extra", "[[package]]" + entry + "[package.optional-dependencies]\ndistribution = [{ name = \"a\" }]\n", evil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := scanFile(t, file, tt.content)
+			assertPackages(t, res.Packages, tt.want)
+			assertOneError(t, res, file, tt.wantErr)
+		})
+	}
 }
 
 // PEP 751 lets a package leave its version out, and uv.lock the user's own

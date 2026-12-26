@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"unicode"
 
 	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
 	"github.com/google/osv-scalibr/extractor"
@@ -18,8 +19,6 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/pnpmlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/yarnlock"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
-
-	"github.com/affectd/affectd/internal/safeio"
 )
 
 // npmExtractors returns the extractors for npm packages: the lockfiles of
@@ -145,11 +144,17 @@ func (installedManifest) nameFromPath(path string) (name, version string) {
 }
 
 // cleanVersion returns version as npm publishes it: without spaces or a "v" or
-// "=" in front, and without build metadata.
+// "=" in front, and without build metadata. Editors use npm's parser, so it is
+// for extensions too. A folder renamed to another case can have a "V".
 func cleanVersion(version string) string {
-	version, _, _ = strings.Cut(strings.TrimLeft(version, "v= \t\r\n"), "+")
-	return strings.TrimSpace(version)
+	version, _, _ = strings.Cut(version, "+")
+	version = strings.TrimFunc(version, isVersionSpace)
+	return strings.TrimLeftFunc(version, func(r rune) bool { return strings.ContainsRune("vV=", r) || isVersionSpace(r) })
 }
+
+// isVersionSpace reports whether r can be white space around a version. Unlike
+// Go, JavaScript counts the byte order mark.
+func isVersionSpace(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
 
 // stringField returns the string at key in a JSON object, or "" if there is
 // none or it isn't a string.
@@ -235,16 +240,4 @@ func holdsPackages(p string) bool {
 		p = path.Dir(p)
 	}
 	return strings.EqualFold(path.Base(p), "node_modules")
-}
-
-// hidesPackages reports whether the link at path p stands for a folder of
-// installed packages, and leads to one where the scan doesn't look for them or
-// gives them another scope. The links that npm and pnpm make are to the folders of
-// single packages.
-func hidesPackages(root *safeio.Root, p string) bool {
-	if !holdsPackages(p) {
-		return false
-	}
-	target, err := root.LinkTarget(p)
-	return err != nil || !holdsPackages(target) || !strings.EqualFold(path.Base(target), path.Base(p))
 }

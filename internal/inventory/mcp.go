@@ -26,7 +26,8 @@ import (
 // the headers, the arguments, or any part of a URL. So an MCPServer keeps only
 // parts that are known not to be one, and says where the rest is. Name and
 // Project are kept because they are a label and a folder, though nothing stops
-// a user from putting a credential there.
+// a user from putting a credential there. One in lower case that is where a
+// launcher's package should be can't always be told from a package either.
 type MCPServer struct {
 	// Name is what the configuration calls the server. If there is a URL in
 	// it, only what the URL field would hold is kept. It is "…" if it is very

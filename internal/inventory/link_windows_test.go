@@ -26,3 +26,20 @@ func TestInventoryJunctionNotFollowed(t *testing.T) {
 	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.0", []string{egg}}})
 	assertOneError(t, res, egg, ErrLinkNotFollowed)
 }
+
+func TestInventoryIncludeThroughJunction(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"scanned/requirements.txt": "-r sub/requirements.txt\nsix==1.16.0\n",
+		"outside/requirements.txt": "evil==6.6.6\n",
+	})
+	link, target := filepath.Join(dir, "scanned", "sub"), filepath.Join(dir, "outside")
+	if out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Fatalf("mklink: %v: %s", err, out)
+	}
+
+	res := scanDir(t, filepath.Join(dir, "scanned"))
+
+	assertPackages(t, res.Packages, []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}})
+	assertOneError(t, res, "requirements.txt", ErrIncomplete)
+}
