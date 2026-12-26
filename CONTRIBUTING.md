@@ -16,7 +16,7 @@ Security vulnerabilities are different: report them privately as described in [S
 
 For anything bigger than a small fix, open an issue first and describe what you want to change. It saves you from writing code we can't merge, for example because it conflicts with the [rules that protect users](AGENTS.md#rules-that-protect-users).
 
-Settled choices, such as Go for the engine or native desktop apps, are recorded with their reasons in [docs/decisions/](docs/decisions/). To change one, open an issue that proposes a new decision record.
+Settled choices, such as Go for the engine or native desktop apps, are recorded with their reasons in [docs/decisions/](docs/decisions/). To change one, open an issue that proposes a new decision record. Smaller decisions go in the [decision log](docs/decisions/log.md), in the pull request that makes them.
 
 Comment on an issue before you start work on it, so two people don't fix the same thing.
 

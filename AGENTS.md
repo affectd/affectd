@@ -28,7 +28,7 @@ Rules for the macOS app, CI workflows, campaign packs and the API schema are in 
 - `apps/macos/`: the Swift menu-bar app
 - `testdata/fixtures/`: synthetic "fake machines"; never real malware or real credentials
 - `docs/roadmap/v0.1.json`: the feature list and what is verified as done
-- `docs/decisions/`: decisions already made and why. Read the relevant record before proposing a change to a settled choice, and propose a new record instead of working around one.
+- `docs/decisions/`: decisions already made and why. Read the relevant record before proposing a change to a settled choice, and propose a new record instead of working around one. Smaller decisions are in `docs/decisions/log.md`.
 
 ## How we work
 
@@ -40,6 +40,7 @@ Rules for the macOS app, CI workflows, campaign packs and the API schema are in 
 - When a requirement is ambiguous, or a choice is hard to reverse (data formats, the local API, dependencies, concurrency design), present the options with their trade-offs and ask before building.
 - If a test looks wrong, stop and explain why instead of changing it. Never delete, skip or loosen an existing test, or special-case inputs, to make a change pass; a passing test that proves nothing hides real bugs from users.
 - Measure before optimising, and show the `benchstat` result for any change that claims to be faster. Hot paths keep allocations low and stream large files rather than loading them whole.
+- Record decisions in the pull request that makes them, with the reason and what was rejected. Add an entry to `docs/decisions/log.md`, which says what counts, or a new record if the choice is big or hard to reverse. Record only reasons that were really given; if you don't know why something was chosen, ask.
 - Sign off every commit with `git commit -s`; the DCO check rejects commits without it. Don't credit the AI tool in a commit: no `Co-Authored-By:` line naming the agent and no `Assisted-by:` trailer.
 
 ## Design
