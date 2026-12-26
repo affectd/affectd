@@ -44,7 +44,7 @@ func TestInventoryNpmHostile(t *testing.T) {
 	}
 	assertPackages(t, res.Packages, want)
 
-	wantErrs := map[string]error{h.Oversized: safeio.ErrTooLarge}
+	wantErrs := map[string]error{h.Link: ErrLinkNotFollowed, h.Oversized: safeio.ErrTooLarge}
 	if !asRoot {
 		wantErrs[h.Unreadable] = fs.ErrPermission
 	}
@@ -60,6 +60,37 @@ func TestInventoryNpmHostile(t *testing.T) {
 	}
 	if asRoot {
 		t.Log("running as root, so the unreadable directory was read; CI checks the refusal")
+	}
+}
+
+// The same tree must not lead the PyPI extractors astray either.
+func TestInventoryPyPIHostile(t *testing.T) {
+	const lock = "[[package]]\nname = \"outside-root\"\nversion = \"6.6.6\"\n"
+	dir := t.TempDir()
+	h := fakemachine.AddHostile(t, dir, "uv.lock", []byte(lock), maxTOMLLockSize+1)
+	// A requirements file can name any path to include.
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"requirements.txt": "-r escape-dir/uv.lock\n-r fifo/uv.lock\n-r /etc/passwd\nsix==1.16.0\n",
+	})
+
+	res := scanDir(t, dir)
+
+	want := []Package{{PyPI, "six", "1.16.0", []string{"requirements.txt"}}}
+	wantErrs := map[string]error{h.Link: ErrLinkNotFollowed, h.Oversized: safeio.ErrTooLarge, "requirements.txt": ErrIncomplete}
+	if os.Geteuid() == 0 {
+		// Root reads the unreadable directory anyway.
+		want = append([]Package{{PyPI, "outside-root", "6.6.6", []string{"unreadable/uv.lock"}}}, want...)
+	} else {
+		wantErrs[h.Unreadable] = fs.ErrPermission
+	}
+	assertPackages(t, res.Packages, want)
+	if len(res.Errors) != len(wantErrs) {
+		t.Errorf("Errors = %v, want %v", res.Errors, wantErrs)
+	}
+	for _, e := range res.Errors {
+		if want := wantErrs[e.Path]; want == nil || !errors.Is(e, want) {
+			t.Errorf("unexpected error %v", e)
+		}
 	}
 }
 
@@ -93,4 +124,18 @@ func TestInventoryUnreadablePackage(t *testing.T) {
 
 	assertPackages(t, res.Packages, want)
 	assertErrors(t, res, wantErrs)
+}
+
+// The parent of a link is the folder that holds its target, so the path's text
+// doesn't say which folder is scanned.
+func TestInventoryPackagesRootBehindLink(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"node_modules/evil/package.json": `{"name":"evil","version":"6.6.6"}`})
+	writeLinks(t, dir, map[string]string{"link": "node_modules/evil", "here": "."})
+	t.Chdir(filepath.Join(dir, "here"))
+	for _, name := range []string{dir + "/link/..", "link/..", "link/../evil", "./link"} {
+		if res, err := Scan(t.Context(), openRoot(t, name)); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
+	}
 }
