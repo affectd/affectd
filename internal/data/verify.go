@@ -1,14 +1,21 @@
 package data
 
 import (
+	"bytes"
+	"context"
+	"crypto/sha256"
 	_ "embed"
 	"fmt"
+	"io"
 	"strconv"
 	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
+
+	"github.com/affectd/affectd/internal/data/datapb"
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 // trustedRootJSON is the Sigstore public-good trusted root: the Fulcio CAs,
@@ -78,4 +85,59 @@ func checkSignature(v *verify.Verifier, bundleJSON, sum []byte) (time.Time, erro
 		return time.Time{}, fmt.Errorf("%w: no verified signing time", ErrUntrusted)
 	}
 	return earliest, nil
+}
+
+// Verify checks the data file in dir against the bundle next to it, as a device
+// does before it installs a download. The data workflow runs it before it
+// publishes, so that a file devices would refuse never becomes the latest.
+func Verify(ctx context.Context, dir string) error {
+	tr, err := root.NewTrustedRootFromJSON(trustedRootJSON)
+	if err != nil {
+		return fmt.Errorf("load the embedded Sigstore trusted root: %w", err)
+	}
+	v, err := newProductionVerifier(tr)
+	if err != nil {
+		return err
+	}
+	return verifyDir(ctx, v, dir)
+}
+
+func verifyDir(ctx context.Context, v *verify.Verifier, dir string) error {
+	files, err := safeio.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer files.Close() //nolint:errcheck // read-only, so closing can't lose data
+	bundleJSON, err := files.ReadFile(ctx, bundleName, maxBundle)
+	if err != nil {
+		return err
+	}
+	file, err := files.ReadFile(ctx, FileName, maxDownload)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(file)
+	_, err = check(ctx, v, bytes.NewReader(file), sum[:], bundleJSON)
+	return err
+}
+
+// check verifies that bundleJSON signs file, whose SHA-256 digest is sum, and
+// that file is well formed and wasn't made after it was signed. It returns the
+// file's header.
+func check(ctx context.Context, v *verify.Verifier, file io.Reader, sum, bundleJSON []byte) (*datapb.Header, error) {
+	signedAt, err := checkSignature(v, bundleJSON, sum)
+	if err != nil {
+		return nil, err
+	}
+	h, err := Decode(ctx, file, func(*datapb.Record) error { return nil })
+	if err != nil {
+		return nil, err
+	}
+	// Compared in seconds: time.Unix overflows on a huge generated_at, and a
+	// file from far in the future would make every later one look older.
+	if limit := signedAt.Add(maxClockSkew).Unix(); h.GetGeneratedAt() > limit {
+		return nil, fmt.Errorf("%w: generated_at %d is more than %v after the signing time %s",
+			ErrInvalid, h.GetGeneratedAt(), maxClockSkew, signedAt.UTC().Format(time.RFC3339))
+	}
+	return h, nil
 }
