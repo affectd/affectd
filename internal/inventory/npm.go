@@ -1,14 +1,13 @@
 package inventory
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path"
-	"slices"
 	"strings"
 
 	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
@@ -19,6 +18,8 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/pnpmlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/yarnlock"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
+
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 // npmExtractors returns the extractors for npm packages: the lockfiles of
@@ -56,8 +57,8 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 const (
 	// maxPackageLockSize holds roughly 1,000 packages as npm writes them.
 	maxPackageLockSize = 512 << 10
-	// maxPnpmLockSize holds a few thousand packages.
-	maxPnpmLockSize = 1 << 20
+	// maxPnpmLockSize holds about 20,000 packages.
+	maxPnpmLockSize = 4 << 20
 	// maxYarnLockSize holds over 10,000 packages.
 	maxYarnLockSize = 4 << 20
 	// maxBunLockSize holds a few thousand packages.
@@ -81,114 +82,8 @@ func (a anyCase) FileRequired(api filesystem.FileAPI) bool {
 func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	in := *input
 	dir, base := path.Split(input.Path)
-	in.Path = dir + strings.ToLower(base)
+	in.Path = dir + toLower(base)
 	return a.fileExtractor.Extract(ctx, &in)
-}
-
-// pnpmLockfile reads a pnpm-lock.yaml and checks that every package it lists
-// was found. pnpm gives a dependency on a local folder no version, so one may
-// not be.
-type pnpmLockfile struct{ fileExtractor }
-
-func (p pnpmLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	b, err := io.ReadAll(input.Reader)
-	if err != nil {
-		return scalibrinv.Inventory{}, err
-	}
-	listed := preparePnpmLock(b)
-	in := *input
-	in.Reader = bytes.NewReader(b)
-	inv, err := p.fileExtractor.Extract(ctx, &in)
-	if err == nil && len(inv.Packages) != listed {
-		err = errLockfileIncomplete
-	}
-	return inv, err
-}
-
-// preparePnpmLock returns how many packages a pnpm-lock.yaml lists, and leaves
-// only the package's own name and version readable in each one's key. In lockfile
-// version 6, a key ends with the peers the package was resolved with, as in
-// "/ok@1.0.0(@types/react@18.2.0)", and those hold names and versions too.
-//
-// pnpm writes each package on a line of its own under "packages:", indented by
-// two spaces, with its fields indented further. A file written another way gives
-// a different number than its packages, or -1.
-func preparePnpmLock(b []byte) int {
-	n := 0
-	inPackages := false
-	for line := range bytes.Lines(b) {
-		line = bytes.TrimRight(line, " \r\n")
-		if len(line) == 0 || bytes.HasPrefix(bytes.TrimLeft(line, " "), []byte("#")) {
-			continue
-		}
-		if line[0] != ' ' {
-			value, ok := bytes.CutPrefix(line, []byte("packages:"))
-			if ok && len(value) > 0 && string(value) != " {}" {
-				return -1
-			}
-			inPackages = ok
-			continue
-		}
-		// A very long key is written as "? key", and its value after ": ".
-		if inPackages && bytes.HasPrefix(line, []byte("  ")) && line[2] != ' ' && line[2] != ':' {
-			n++
-			if i := bytes.IndexByte(line, '('); i >= 0 {
-				blankSeparators(line[i:])
-			}
-		}
-	}
-	return n
-}
-
-// blankSeparators overwrites the characters that separate names and versions.
-func blankSeparators(b []byte) {
-	for i, c := range b {
-		if c == '/' || c == '@' {
-			b[i] = '_'
-		}
-	}
-}
-
-// errAliasChain means a yarn.lock names a package through a chain of aliases,
-// which yarn never writes.
-var errAliasChain = errors.New("yarn.lock has a chain of aliases")
-
-// maxAliases is how many aliases one yarn.lock name may go through. Real ones
-// go through at most one.
-const maxAliases = 3
-
-// errYarnIncomplete means a yarn.lock wasn't read to its end, or an entry has
-// no version. yarn always writes one.
-var errYarnIncomplete = errors.New("yarn.lock was only partly read")
-
-// yarnLockfile reads a yarn.lock with two checks: that no name goes through a
-// chain of aliases, and that every entry was read whole.
-type yarnLockfile struct{ fileExtractor }
-
-func (y yarnLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	b, err := io.ReadAll(input.Reader)
-	if err != nil {
-		return scalibrinv.Inventory{}, err
-	}
-	for line := range bytes.Lines(b) {
-		// An entry is named by what comes before the first comma.
-		first, _, _ := bytes.Cut(line, []byte(","))
-		if bytes.Count(first, []byte("@npm:")) > maxAliases {
-			return scalibrinv.Inventory{}, errAliasChain
-		}
-	}
-	r := &errReader{r: bytes.NewReader(b)}
-	in := *input
-	in.Reader = r
-	inv, err := y.fileExtractor.Extract(ctx, &in)
-	if err != nil {
-		return inv, err
-	}
-	unknown := func(p *extractor.Package) bool { return p.Version == "" }
-	if !r.eof || slices.ContainsFunc(inv.Packages, unknown) {
-		return inv, errYarnIncomplete
-	}
-	return inv, nil
 }
 
 // errNoVersion means an installed package's package.json has no usable
@@ -298,4 +193,58 @@ func packageFolder(dir string) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// npmFolders are the package folders in which no package.json has been met, and
+// whether they hold anything but other packages. npm installs a package by the
+// registry's data, so a folder without one is still an installed package.
+type npmFolders map[string]bool
+
+// visit keeps f up to date for the entry at path p. The walk reaches a folder
+// before anything in it.
+func (f npmFolders) visit(p string, d fs.DirEntry) {
+	dir, base := path.Split(p)
+	dir = strings.TrimSuffix(dir, "/")
+	if _, ok := f[dir]; ok {
+		switch {
+		case d.Type().IsRegular() && strings.EqualFold(base, "package.json"):
+			delete(f, dir)
+		case !strings.EqualFold(base, "node_modules"):
+			f[dir] = true
+		}
+	}
+	if d.IsDir() {
+		if _, ok := packageFolder(p); ok {
+			f[p] = false
+		}
+	}
+}
+
+// unreadable records that the walk couldn't read the folder at path p, so it may
+// hold anything.
+func (f npmFolders) unreadable(p string) {
+	if _, ok := f[p]; ok {
+		f[p] = true
+	}
+}
+
+// holdsPackages reports whether npm looks for packages directly in the folder at
+// path p: a node_modules, or a scope's folder in one.
+func holdsPackages(p string) bool {
+	if strings.HasPrefix(path.Base(p), "@") {
+		p = path.Dir(p)
+	}
+	return strings.EqualFold(path.Base(p), "node_modules")
+}
+
+// hidesPackages reports whether the link at path p stands for a folder of
+// installed packages, and leads to one where the scan doesn't look for them or
+// gives them another scope. The links that npm and pnpm make are to the folders of
+// single packages.
+func hidesPackages(root *safeio.Root, p string) bool {
+	if !holdsPackages(p) {
+		return false
+	}
+	target, err := root.LinkTarget(p)
+	return err != nil || !holdsPackages(target) || !strings.EqualFold(path.Base(target), path.Base(p))
 }

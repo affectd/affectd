@@ -51,7 +51,7 @@ func FuzzExtractNpm(f *testing.F) {
 	}
 	allowed := map[string]bool{}
 	for _, ex := range exs {
-		for _, sentinel := range []error{ErrUnparsable, ErrExtractorPanic} {
+		for _, sentinel := range []error{ErrUnparsable, ErrIncomplete, ErrExtractorPanic} {
 			allowed[ex.Name()+": "+sentinel.Error()] = true
 		}
 	}
@@ -102,6 +102,9 @@ func addFuzzSeeds(f *testing.F) {
 	f.Add(fuzzName(f, "bun.lock"), []byte(`{"packages":{"a":[]}}`))
 	// A lockfile v1 alias without a version.
 	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"lockfileVersion":1,"dependencies":{"x":{"version":"npm:foo"}}}`))
+	f.Add(fuzzName(f, "yarn.lock"), []byte("? \"a@npm:b, a@npm:c@1, @s/a@npm:\"\n:\n  version: 1\n  resolution: \"d@npm:1\"\n"))
+	f.Add(fuzzName(f, "package-lock.json"), []byte(`{"packages":{"node_modules/a":{"version":"1"}},"dependencies":{"a":{"version":"npm:@b/c@1"},"d":{"version":"file:e"}}}`))
+	f.Add(fuzzName(f, "pnpm-lock.yaml"), []byte("---\npackages:\n  /@a/b/1_c@1:\n    name: d\n  ? 'e@file:f(g)'\n  : version: \"1\"\nsnapshots:\n  h@1(i@1): {}\n"))
 	// Over package-lock.json's limit, so safeio refuses it.
 	f.Add(fuzzName(f, "package-lock.json"), make([]byte, maxPackageLockSize+1))
 }

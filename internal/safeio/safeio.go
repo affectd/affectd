@@ -36,6 +36,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
+	"strings"
 )
 
 var (
@@ -44,6 +47,9 @@ var (
 	// ErrNotRegular means the name refers to a directory, FIFO, device or
 	// other file that isn't a regular file.
 	ErrNotRegular = errors.New("not a regular file")
+	// ErrLinkTarget means a symlink can't be resolved inside the root by its
+	// text alone.
+	ErrLinkTarget = errors.New("symlink target can't be resolved inside the root")
 )
 
 // MaxReadFileLimit is the largest limit [Root.ReadFile] accepts. ReadFile
@@ -67,6 +73,11 @@ func OpenRoot(dir string) (*Root, error) {
 		return nil, fmt.Errorf("safeio: %w", err)
 	}
 	return &Root{root: r}, nil
+}
+
+// Name returns the directory as it was given to [OpenRoot].
+func (r *Root) Name() string {
+	return r.root.Name()
 }
 
 // Close releases the root's directory handle. Files already opened from the
@@ -115,6 +126,42 @@ func (r *Root) IsSymlink(name string) (bool, error) {
 		return false, pathError("lstat", name, err)
 	}
 	return info.Mode()&fs.ModeSymlink != 0, nil
+}
+
+// LinkTarget returns where the symlink name leads, relative to the root. The
+// target may not exist, and may be another link. LinkTarget returns
+// [ErrLinkTarget] for a target outside the root, an absolute one, the link
+// itself, and one that goes through another link, which can lead elsewhere.
+func (r *Root) LinkTarget(name string) (string, error) {
+	target, err := r.root.Readlink(name)
+	if err != nil {
+		return "", pathError("readlink", name, err)
+	}
+	absolute := filepath.VolumeName(target) != "" || strings.HasPrefix(filepath.ToSlash(target), "/")
+	target = strings.TrimSuffix(filepath.ToSlash(target), "/")
+	resolved := path.Join(path.Dir(name), target)
+	if absolute || path.Clean(target) != target || !fs.ValidPath(resolved) || resolved == name {
+		return "", pathError("readlink", name, ErrLinkTarget)
+	}
+	// Checking each folder on the way never follows a link. On Windows, os.Root
+	// panics on some that lead to a folder they are in.
+	for i, c := range resolved {
+		if c != '/' {
+			continue
+		}
+		info, err := r.root.Lstat(resolved[:i])
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", pathError("readlink", name, err)
+		}
+		// Go calls a Windows junction irregular, not a symlink.
+		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return "", pathError("readlink", name, ErrLinkTarget)
+		}
+	}
+	return resolved, nil
 }
 
 // WalkDir walks the tree under the root in lexical order, calling fn for the
