@@ -28,7 +28,10 @@ jobs:
           allow-licenses: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, LicenseRef-scancode-google-patent-license-golang
           # gremlins is a development tool that is never linked into affectd.
           # Its code is Apache-2.0; CC BY-SA 4.0 covers only its documentation.
-          allow-dependencies-licenses: pkg:golang/github.com/go-gremlins/gremlins
+          # go-digest is linked through OSV-SCALIBR. Every one of its Go files
+          # is Apache-2.0; CC BY-SA 4.0 covers only its README and
+          # CONTRIBUTING, which are not part of the binary.
+          allow-dependencies-licenses: pkg:golang/github.com/go-gremlins/gremlins, pkg:golang/github.com/opencontainers/go-digest
 
   zizmor:
     name: Workflow security (zizmor)
