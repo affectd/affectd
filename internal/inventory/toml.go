@@ -27,10 +27,10 @@ var (
 // would take more memory than maxTOMLCost. A limit on the file's size alone
 // would have to be too low for real lockfiles.
 //
-// It also refuses two things that no real lockfile has and that leave it
+// It also refuses three things that no real lockfile has and that leave it
 // unclear which packages are listed: a key such as "Version", which differs
-// from an identifying one only in its spelling, and a multi-line string with a
-// line that looks like a package's name.
+// from an identifying one only in its spelling, a top-level "distribution = ",
+// and a multi-line string with a line that looks like a package's name.
 //
 // It reads b once, telling apart only strings, comments, brackets and keys.
 // Malformed files are left for the parser to reject, so what follows the first
@@ -76,6 +76,11 @@ func checkTOML(b []byte) error {
 			path = outer[len(outer)-1]
 		case '=':
 			enter(b[start:i])
+			// In a uv.lock this is another name for the list of packages. uv
+			// only ever wrote it as tables, which uvPackages takes care of.
+			if err == nil && table == 0 && len(outer) == 1 && string(bytes.Trim(b[start:i], " \t\r\n\"'")) == "distribution" {
+				err = errTOMLKey
+			}
 			value = true
 		case '[', '{':
 			if len(outer) == 1 && !value {

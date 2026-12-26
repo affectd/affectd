@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path"
 	"strings"
 
 	"github.com/google/osv-scalibr/extractor"
@@ -233,6 +234,7 @@ type scanFS struct {
 	root    *safeio.Root
 	maxSize int64
 	opened  []*safeio.File
+	folders map[string]bool // the folders that walks has checked, and whether each is a link
 }
 
 func (s *scanFS) Open(name string) (fs.File, error) {
@@ -250,6 +252,37 @@ func (s *scanFS) Open(name string) (fs.File, error) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	return f, nil
+}
+
+// maxIncludeFolders is how many folders walks checks for one file. Projects
+// include files from a few.
+const maxIncludeFolders = 256
+
+// walks reports whether the walk goes the way that name takes from the folder dir,
+// which it has reached: down and up real folders, but through no link. A folder
+// that doesn't exist hides nothing.
+func (s *scanFS) walks(dir, name string) bool {
+	folders, _ := path.Split(name)
+	for folder := range strings.SplitSeq(folders, "/") {
+		dir = path.Join(dir, folder)
+		link, ok := s.folders[dir]
+		if !ok {
+			if len(s.folders) == maxIncludeFolders {
+				return false
+			}
+			var err error
+			link, err = s.root.IsSymlink(dir)
+			link = link || err != nil && !errors.Is(err, fs.ErrNotExist)
+			if s.folders == nil {
+				s.folders = map[string]bool{}
+			}
+			s.folders[dir] = link
+		}
+		if link {
+			return false
+		}
+	}
+	return true
 }
 
 func (*scanFS) ReadDir(name string) ([]fs.DirEntry, error) {

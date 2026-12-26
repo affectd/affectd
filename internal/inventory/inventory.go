@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
 
@@ -64,8 +66,9 @@ type Package struct {
 	// version can have several spellings: to PyPI, v1.0 and 1.0 are the same.
 	Version string
 	// Locations are the files that list this version, and the folders of
-	// installed packages that have no package.json, relative to the scan root
-	// with forward slashes, sorted. There is at least one.
+	// installed packages that have no package.json or Python metadata file,
+	// relative to the scan root with forward slashes, sorted. There is at least
+	// one.
 	Locations []string
 }
 
@@ -104,7 +107,9 @@ var (
 	// target is scanned only if the walk finds it under such a name too.
 	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
 	// ErrPackagesRoot means the scan root is a node_modules folder, a scope's
-	// folder in one, or the folder of a package in one.
+	// folder in one, a site-packages or dist-packages folder, or the folder of a
+	// package in any of these. The folder that holds a Python package's metadata
+	// is one too, wherever it is.
 	ErrPackagesRoot = errors.New("scan root is an installed package or a folder of them; scan the project that it is in")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
@@ -117,8 +122,8 @@ var (
 // is an installed package or a folder of them, or the walk itself fails, such as
 // when ctx is done or root can't be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
-	// Installed packages are recognised by their path below the root, so these
-	// wouldn't be found.
+	// Installed packages are recognised by their path below the root, so some of
+	// these wouldn't be found, and what they ship would pass for the user's own.
 	dir, err := filepath.Abs(root.Name())
 	if err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
@@ -128,7 +133,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 		target = dir // Windows can open some folders that this can't resolve
 	}
 	for _, p := range []string{filepath.ToSlash(dir), filepath.ToSlash(target)} {
-		if _, ok := packageFolder(p); ok || holdsPackages(p) {
+		if _, ok := packageFolder(p); ok || holdsPackages(p) || inSitePackages(p) {
 			return nil, fmt.Errorf("inventory: scan %q: %w", dir, ErrPackagesRoot)
 		}
 	}
@@ -144,7 +149,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
-	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}}
+	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}, dists: distFolders{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
 		if err != nil && path == "." {
 			return err // nothing was scanned, which isn't an empty inventory
@@ -157,6 +162,7 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
 		s.npm.visit(path, d)
+		s.dists.visit(path, d)
 		// Links aren't followed: whatever they point to inside the root is
 		// reached by the walk itself, though maybe under a name that hides what
 		// it is. Directories, FIFOs, sockets and devices hold no packages.
@@ -188,6 +194,7 @@ type scanner struct {
 	found      map[key]map[string]bool // version → the files that list it
 	errors     []FileError
 	npm        npmFolders
+	dists      distFolders
 }
 
 // isLink reports whether a directory entry of this type is a link. Go calls a
@@ -213,6 +220,24 @@ func (s *scanner) skipLink(path string, d fs.DirEntry) {
 	if hides {
 		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
 	}
+}
+
+// hidesPackages reports whether the link at path p has a name by which the scan
+// knows what is in a folder, but leads to one where the scan doesn't look for
+// that, or gives the packages another scope. The links that npm and pnpm make are
+// to the folders of single packages.
+func hidesPackages(root *safeio.Root, p string) bool {
+	if !knownFolder(p) {
+		return false
+	}
+	target, err := root.LinkTarget(p)
+	return err != nil || !knownFolder(target) || !strings.EqualFold(path.Base(target), path.Base(p))
+}
+
+// knownFolder reports whether the scan reads files in the folder at path p
+// because of its name.
+func knownFolder(p string) bool {
+	return holdsPackages(p) || isSitePackages(path.Base(p)) || isRequirements(p+"/any.txt")
 }
 
 // scanFile runs every extractor that wants the file at path.
@@ -249,6 +274,12 @@ func (s *scanner) result() *Result {
 	for folder, used := range s.npm {
 		if name, _ := packageFolder(folder); used {
 			s.add(Package{Ecosystem: NPM, Name: name}, folder)
+		}
+	}
+	dist := ecosystemExtractor{fileExtractor: installedMetadata{}, ecosystem: PyPI}
+	for folder := range s.dists {
+		for _, p := range dist.namedBy(folder) {
+			s.add(p, folder)
 		}
 	}
 	pkgs := make([]Package, 0, len(s.found))
