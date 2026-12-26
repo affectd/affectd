@@ -1,0 +1,42 @@
+{
+  "numStartups": 42,
+  "oauthAccount": { "emailAddress": "fake-user@example.com" },
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://mcp.example.com/github?access_token=FAKE-url-query-token-0000",
+      "headers": { "Authorization": "Bearer FAKE-github-token-0000" }
+    },
+    "tickets": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["--no", "fake-tickets-server", "--api-key=FAKE-api-key-0000", "--token", "FAKE-npm-token-0000"],
+      "env": { "TICKETS_TOKEN": "FAKE-tickets-token-0000" }
+    }
+  },
+  "projects": {
+    "/home/fake-user/projects/api": {
+      "allowedTools": [],
+      "history": [{ "display": "my token is FAKE-pasted-token-0000", "pastedContents": {} }],
+      "mcpServers": {
+        "database": {
+          "type": "stdio",
+          "command": "/opt/fake-tools/bin/db-server",
+          "args": ["postgres://fake-user:FAKE-db-password-0000@db.example.com/app"],
+          "env": {}
+        }
+      }
+    },
+    "/home/fake-user/projects/shop": {
+      "mcpServers": {
+        "database": {
+          "type": "stdio",
+          "command": "uvx",
+          "args": ["--offline", "fake-db-server"]
+        }
+      },
+      "disabledMcpServers": ["database"]
+    },
+    "/home/fake-user/projects/website": { "allowedTools": [], "mcpServers": {} }
+  }
+}

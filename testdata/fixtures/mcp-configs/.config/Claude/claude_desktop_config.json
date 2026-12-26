@@ -1,0 +1,1 @@
+{ "mcpServers": { "files": { "command": "/opt/fake-tools/bin/files-server", "args": ["/home/fake-user"] } } }

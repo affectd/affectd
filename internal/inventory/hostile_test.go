@@ -198,6 +198,41 @@ func TestInventoryPyPIHostile(t *testing.T) {
 	}
 }
 
+// The same tree must not lead the MCP extractor astray. Unlike the others it
+// reads links, so one that leaves the root is reported.
+func TestInventoryMCPHostile(t *testing.T) {
+	dir := t.TempDir()
+	h := fakemachine.AddHostile(t, dir, ".mcp.json",
+		[]byte(`{"mcpServers":{"outside-root":{"command":"npx"}}}`), maxMCPConfigSize+1)
+	if err := os.Symlink(filepath.Join("..", "fifo", ".mcp.json"), filepath.Join(dir, "escape-file", ".claude.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	res := scanDir(t, dir)
+
+	var want []MCPServer
+	wantErrs := map[string]error{
+		h.Oversized:                safeio.ErrTooLarge,
+		h.Link:                     ErrLinkNotFollowed,
+		"escape-file/.claude.json": safeio.ErrNotRegular,
+	}
+	if os.Geteuid() == 0 {
+		// Root reads the unreadable directory anyway.
+		want = []MCPServer{{Name: "outside-root", Command: "npx", Source: h.Unreadable + "/.mcp.json"}}
+	} else {
+		wantErrs[h.Unreadable] = fs.ErrPermission
+	}
+	assertServers(t, res.MCPServers, want)
+	if len(res.Errors) != len(wantErrs) {
+		t.Errorf("Errors = %v, want %v", res.Errors, wantErrs)
+	}
+	for _, e := range res.Errors {
+		if want, ok := wantErrs[e.Path]; !ok || !errors.Is(e, want) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
 // A package whose folder or package.json can't be read is still installed. The
 // folder names it.
 func TestInventoryUnreadablePackage(t *testing.T) {

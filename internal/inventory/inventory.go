@@ -1,9 +1,9 @@
 // Package inventory lists what is installed under a scan root: packages from
-// lockfiles and from installed package directories, and editor extensions. It
-// parses with OSV-SCALIBR's extractors, or its own where those cover more
-// places or misread a file, and reads every file through internal/safeio. Each
-// new ecosystem is another set of extractors here, never a special case in
-// matching.
+// lockfiles and from installed package directories, editor extensions, and the
+// MCP servers that AI tools are configured to use. It parses with OSV-SCALIBR's
+// extractors, or its own where those cover more places or misread a file, and
+// reads every file through internal/safeio. Each new ecosystem is another set of
+// extractors here, never a special case in matching.
 //
 // Everything it returns is attacker-written: names, versions and paths come
 // from scanned files. Strip control and invisible characters before display.
@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -102,6 +103,8 @@ func (e FileError) Unwrap() error { return e.Err }
 type Result struct {
 	// Packages are sorted by ecosystem, name and version, one per version.
 	Packages []Package
+	// MCPServers are sorted by name, then by the other fields in order.
+	MCPServers []MCPServer
 	// Errors are the files that weren't read or not fully, and the links that may
 	// hide packages, in the order the walk met them.
 	Errors []FileError
@@ -112,8 +115,9 @@ var (
 	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
-	// in a way the scan can't follow. Those it could follow are reported.
-	ErrIncomplete = errors.New("file lists packages that the scan can't identify")
+	// or MCP servers in a way the scan can't follow, or more servers than it
+	// reads. Those it could follow are reported.
+	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify, or more than it reads")
 	// ErrLinkNotFollowed means a link has a name that the scan looks for, or
 	// stands where an editor keeps its extensions. Its target is scanned only
 	// if the walk finds it under such a name too.
@@ -127,10 +131,11 @@ var (
 )
 
 // Scan walks root and returns every package its lockfiles, installed package
-// directories and editors list. Files that it can't read whole and links that may
-// hide packages are reported in Result.Errors. It returns an error only if root
-// is an installed package or a folder of them, or the walk itself fails, such as
-// when ctx is done or root can't be read.
+// directories and editors list, and every MCP server its AI tools do. Files that
+// it can't read whole and links that may hide packages are reported in
+// Result.Errors. It returns an error only if root is an installed package or a
+// folder of them, or the walk itself fails, such as when ctx is done or root
+// can't be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	// Installed packages are recognised by their path below the root, so these
 	// wouldn't be found.
@@ -155,7 +160,13 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors()))
+	servers := mcpServers{}
+	res, err := scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors(), mcpExtractors(servers)))
+	if err != nil {
+		return nil, err
+	}
+	res.MCPServers = servers.sorted()
+	return res, nil
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
@@ -174,14 +185,19 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		s.npm.visit(path, d)
 		// Links aren't followed: whatever they point to inside the root is
 		// reached by the walk itself, though maybe under a name that hides what
-		// it is. Directories, FIFOs, sockets and devices hold no packages, but
-		// the name of an extension's folder says what it is.
+		// it is. Only those to MCP configurations are, because people keep these
+		// elsewhere. Directories, FIFOs, sockets and devices hold no packages,
+		// but the name of an extension's folder says what it is.
 		switch {
 		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
 		case isLink(d.Type()):
 			s.nameExtension(path)
-			s.skipLink(path, d)
+			if configs := linkedMCPConfigs(path); len(configs) > 0 {
+				s.scanLinked(ctx, path, d, configs)
+			} else {
+				s.skipLink(path, d)
+			}
 		default:
 			s.nameExtension(path)
 		}
@@ -206,6 +222,7 @@ type scanner struct {
 	extractors []ecosystemExtractor
 	found      map[key]map[string]bool // version → the files that list it
 	errors     []FileError
+	linked     int // how many paths through links were tried
 	npm        npmFolders
 }
 
@@ -264,6 +281,57 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 			s.add(p, path)
 		}
 	}
+}
+
+// scanLinked reads configs, the MCP configurations that can be behind the link at
+// path. A link that wasn't followed gives one error, however many it can hide.
+func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, configs []string) {
+	missed := linkHidesExtensions(path)
+	s.linked += 1 + len(configs)
+	toFile, err := s.resolveLink(ctx, path)
+	switch {
+	case err != nil:
+		missed, configs = true, nil
+	case toFile && configs[0] != path:
+		configs = nil // they would be in a folder
+	}
+	for _, config := range configs {
+		before := len(s.errors)
+		s.scanFile(ctx, config, d)
+		if len(s.errors) == before || !errors.Is(s.errors[before], fs.ErrNotExist) {
+			continue
+		}
+		s.errors = s.errors[:before]
+		// The folder doesn't hold it, or holds a link that leads nowhere.
+		for p := config; p != path; p = pathpkg.Dir(p) {
+			if link, err := s.root.IsSymlink(p); err == nil && link {
+				s.errors = append(s.errors, FileError{p, ErrLinkNotFollowed})
+				break
+			}
+		}
+	}
+	if missed {
+		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+	}
+}
+
+// resolveLink reports whether the link at path leads to a file, and returns an
+// error if it can't be followed or too many were.
+func (s *scanner) resolveLink(ctx context.Context, path string) (toFile bool, err error) {
+	if s.linked > maxMCPLinks {
+		return false, ErrLinkNotFollowed
+	}
+	f, err := s.root.Open(ctx, path, maxMCPConfigSize)
+	switch {
+	case errors.Is(err, safeio.ErrTooLarge):
+		return true, nil
+	case errors.Is(err, safeio.ErrNotRegular):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	_ = f.Close() // read-only, so closing can't lose data
+	return true, nil
 }
 
 func (s *scanner) add(p Package, path string) {
