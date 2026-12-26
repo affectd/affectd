@@ -46,9 +46,10 @@ type yarnEntry struct {
 	aliases []string // other names that they are installed under
 	// tags are what follows "npm:" where that isn't a name with a range. yarn 1
 	// takes it as a name and later versions as a range or a tag of the package
-	// before it. Only those write a resolution.
+	// before it.
 	tags                      []string
 	name, version, resolution string // fields
+	notYarn1                  bool   // whether yarn 1 can't read the entry
 }
 
 func (r *yarnReader) read(line string) error {
@@ -122,22 +123,24 @@ func (e *yarnEntry) addRange(spec string) bool {
 	if name == "" {
 		return false
 	}
-	target, ok := strings.CutPrefix(wanted, "npm:")
-	if !ok {
+	registry, target, ok := strings.Cut(wanted, ":")
+	if !ok || registry != "npm" && registry != "yarn" { // yarn 1 has both
 		if wanted != "workspace:." { // the project itself
 			e.names = appendNew(e.names, name)
 		}
 		return true
 	}
+	// yarn doesn't write another colon, and yarn 1 takes the name after the last.
+	written := !strings.Contains(target, ":")
 	installed, wanted := splitSpec(target)
 	if wanted == "" {
 		e.names = appendNew(e.names, name)
 		e.tags = appendNew(e.tags, target)
-		return true
+		return written
 	}
 	e.names = appendNew(e.names, installed)
 	e.aliases = appendNew(e.aliases, name)
-	return !strings.HasPrefix(wanted, "npm:") // yarn doesn't write an alias of an alias
+	return written
 }
 
 // appendNew appends s unless it is the last element: an entry's ranges mostly
@@ -149,11 +152,25 @@ func appendNew(list []string, s string) []string {
 	return append(list, s)
 }
 
+// yarnValue matches the values that yarn writes for the fields that aren't used,
+// such as "(os=linux | os=darwin) & cpu=x64". yarn 1 would read more fields after
+// any other space, and after a number, if a quote or a colon follows.
+var yarnValue = regexp.MustCompile(`^([^\s":,]+( [&|] [^\s":,]+)*)?$`)
+
+// digitsAndMore matches a version that yarn 1 can't read without quotes, because
+// it takes the digits for a number.
+var digitsAndMore = regexp.MustCompile(`^[0-9]+[^0-9]`)
+
 // readField reads a field of the entry, such as `version "1.0.0"`, or
 // "version: 1.0.0" in later versions.
 func (r *yarnReader) readField(line string) {
 	key, value, _ := strings.Cut(line, " ")
 	key = strings.TrimSuffix(key, ":")
+	text, rest, ok := value, "", true
+	if strings.HasPrefix(value, `"`) {
+		text, rest, ok = quotedText(value)
+	}
+	quoted := text != value
 	var field *string
 	switch key {
 	case "name":
@@ -165,16 +182,13 @@ func (r *yarnReader) readField(line string) {
 	default:
 		// Every other key is a word too. If it isn't, it may be one of these
 		// in a form that yarn reads but doesn't write, such as in quotes.
-		if strings.ContainsFunc(key, func(c rune) bool { return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') }) {
+		if strings.ContainsFunc(key, func(c rune) bool { return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') }) ||
+			!ok || rest != "" || !quoted && !yarnValue.MatchString(value) {
 			r.incomplete = true
 		}
 		return
 	}
-	text, rest, ok := value, "", true
-	if strings.HasPrefix(value, `"`) {
-		text, rest, ok = yarnText(value)
-	}
-	if !ok || rest != "" || (text == value || key == "version") && !plainValue.MatchString(text) {
+	if !ok || rest != "" || (!quoted || key == "version") && !plainValue.MatchString(text) {
 		r.incomplete = true
 		return
 	}
@@ -182,6 +196,9 @@ func (r *yarnReader) readField(line string) {
 		r.incomplete = true // yarn uses the last one
 	}
 	*field = text
+	if key == "version" {
+		r.entry.notYarn1 = !quoted && digitsAndMore.MatchString(text)
+	}
 }
 
 // endEntry adds the packages of the entry read last.
@@ -195,7 +212,7 @@ func (r *yarnReader) endEntry() {
 	if name, wanted := splitSpec(e.resolution); name != "" && wanted != "workspace:." {
 		names = append(names, name)
 	}
-	if e.resolution == "" {
+	if e.resolution == "" || !e.notYarn1 { // yarn 1 has no resolution, and ignores one
 		for _, tag := range e.tags {
 			if startsName(tag) {
 				names = append(names, tag)
