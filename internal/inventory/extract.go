@@ -131,9 +131,7 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 	if r.err != nil {
 		return ex.namedBy(path), r.err
 	}
-	// A file counts as read only if it was read to its end, or not at all, as
-	// when an npm-shrinkwrap.json takes precedence over the package-lock.json
-	// beside it.
+	// A file counts as read only if it was read to its end, or not at all.
 	if err == nil && r.n > 0 && !r.eof {
 		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
@@ -227,8 +225,7 @@ func (e *errReader) Read(p []byte) (int, error) {
 }
 
 // scanFS gives an extractor the scan root as SCALIBR's filesystem, so that a
-// file it opens beside the one it was given goes through safeio too, as when
-// the package-lock.json extractor checks for an npm-shrinkwrap.json. scanFS
+// file it opens beside the one it was given goes through safeio too. scanFS
 // owns the files it opened and closes them once the extraction ends. Listing
 // directories and statting by name aren't needed by any extractor in use, so
 // they report errors.ErrUnsupported, as SCALIBR's filesystem interface allows.
