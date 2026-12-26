@@ -42,6 +42,10 @@ func TestInventoryNodeModulesLinked(t *testing.T) {
 		"dangling/node_modules":     "../missing",
 		"itself/node_modules":       ".",
 		"chain/node_modules":        "../deps-link",
+		// The scan would report these packages under another name.
+		"renamed/node_modules/@evil":  "../../main/node_modules/@fake",
+		"unscoped/node_modules":       "../main/node_modules/@fake",
+		"rescoped/node_modules/@evil": "../../main/node_modules",
 		// "jump/.." is the folder that holds jump's target.
 		"decoy/node_modules":  "../main/node_modules/jump/..",
 		"beyond/node_modules": "../exit/node_modules",
