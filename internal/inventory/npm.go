@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"iter"
 	"path"
 	"strings"
 
@@ -185,6 +187,51 @@ func packageFolder(dir string) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// npmFolders are the package folders in which no package.json has been met, and
+// whether they hold anything but other packages. npm installs a package by the
+// registry's data, so a folder without one is still an installed package.
+type npmFolders map[string]bool
+
+// visit keeps f up to date for the entry at path p. The walk reaches a folder
+// before anything in it.
+func (f npmFolders) visit(p string, d fs.DirEntry) {
+	dir, base := path.Split(p)
+	dir = strings.TrimSuffix(dir, "/")
+	if _, ok := f[dir]; ok {
+		switch {
+		case d.Type().IsRegular() && strings.EqualFold(base, "package.json"):
+			delete(f, dir)
+		case !strings.EqualFold(base, "node_modules"):
+			f[dir] = true
+		}
+	}
+	if d.IsDir() {
+		if _, ok := packageFolder(p); ok {
+			f[p] = false
+		}
+	}
+}
+
+// unreadable records that the walk couldn't read the folder at path p, so it may
+// hold anything.
+func (f npmFolders) unreadable(p string) {
+	if _, ok := f[p]; ok {
+		f[p] = true
+	}
+}
+
+// withoutManifest returns the folders of installed packages that have no
+// package.json, and the packages' names.
+func (f npmFolders) withoutManifest() iter.Seq2[string, string] {
+	return func(yield func(folder, name string) bool) {
+		for folder, used := range f {
+			if name, _ := packageFolder(folder); used && !yield(folder, name) {
+				return
+			}
+		}
+	}
 }
 
 // holdsPackages reports whether npm looks for packages directly in the folder at

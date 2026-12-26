@@ -125,6 +125,31 @@ func TestInventoryReadErrorWins(t *testing.T) {
 	}
 }
 
+// namedExtractor also names a package by the path of its file.
+type namedExtractor struct{ fakeExtractor }
+
+func (namedExtractor) nameFromPath(string) string { return "by-path" }
+
+// A package that is named by the path of its file is reported when reading the
+// file fails partway.
+func TestInventoryReadErrorNamesPackage(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"a.lock": "a"})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ex := ecosystemExtractor{namedExtractor{fakeExtractor{name: "fails",
+		extracts: func(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+			cancel()
+			_, err := io.ReadAll(input.Reader)
+			return found("partial"), err
+		}}}, NPM, 1 << 20}
+
+	pkgs, err := extract(ctx, openRoot(t, dir), ex, "a.lock")
+	if !errors.Is(err, context.Canceled) || len(pkgs) != 1 || pkgs[0].Name != "by-path" {
+		t.Errorf("extract = %v, %v; want by-path and context.Canceled", pkgs, err)
+	}
+}
+
 // Extractors open neighbouring files through ScanInput.FS. Those opens go
 // through safeio, and whatever the extractor leaves open is closed for it.
 func TestInventoryScanFS(t *testing.T) {

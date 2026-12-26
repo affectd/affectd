@@ -167,6 +167,50 @@ func TestInventoryUnreadableRoot(t *testing.T) {
 	}
 }
 
+// Below a node_modules, nothing says that a folder is an installed package.
+func TestInventoryPackagesRoot(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"node_modules/evil/package.json":        `{"name":"evil","version":"6.6.6"}`,
+		"node_modules/@scope/evil/package.json": `{"name":"@scope/evil","version":"6.6.6"}`,
+	})
+	for _, name := range []string{"node_modules", "node_modules/@scope"} {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
+	}
+	t.Chdir(filepath.Join(dir, "node_modules"))
+	if _, err := Scan(t.Context(), openRoot(t, ".")); !errors.Is(err, ErrPackagesRoot) {
+		t.Errorf("Scan(.) in node_modules = %v, want ErrPackagesRoot", err)
+	}
+}
+
+// A package whose folder or package.json can't be read is still installed. The
+// folder names it.
+func TestInventoryUnreadablePackage(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder; CI runs this without root")
+	}
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"node_modules/evil/package.json": `{"name":"evil","version":"6.6.6"}`,
+		"node_modules/@s/b/package.json": `{"name":"@s/b","version":"6.6.6"}`,
+	})
+	folder, manifest := filepath.Join(dir, "node_modules", "evil"), filepath.Join(dir, "node_modules", "@s", "b", "package.json")
+	for _, name := range []string{folder, manifest} {
+		if err := os.Chmod(name, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(name, 0o700) }) //nolint:gosec // restores a test folder so TempDir can remove it
+	}
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{
+		{NPM, "@s/b", "", []string{"node_modules/@s/b/package.json"}},
+		{NPM, "evil", "", []string{"node_modules/evil"}},
+	})
+	assertErrors(t, res, map[string]error{"node_modules/@s/b/package.json": fs.ErrPermission, "node_modules/evil": fs.ErrPermission})
+}
+
 // nestedLock returns a lockfile with n packages, each nested in the one before.
 func nestedLock(n int) string {
 	return `{"dependencies":` + strings.Repeat(`{"a":{"version":"1.0.0","dependencies":`, n) + `{}` + strings.Repeat(`}}`, n) + `}`

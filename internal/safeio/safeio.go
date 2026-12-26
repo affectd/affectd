@@ -75,6 +75,11 @@ func OpenRoot(dir string) (*Root, error) {
 	return &Root{root: r}, nil
 }
 
+// Name returns the directory as it was given to [OpenRoot].
+func (r *Root) Name() string {
+	return r.root.Name()
+}
+
 // Close releases the root's directory handle. Files already opened from the
 // root stay usable.
 func (r *Root) Close() error {
