@@ -3,7 +3,7 @@
   "mcpServers": {
     "windows-files": {
       "command": "cmd",
-      "args": ["/c", "npx", "--no", "fake-files-server@2.0.0", "--api-key=FAKE-api-key-0000"]
+      "args": ["/c", "npx", "--no-install", "fake-files-server@2.0.0", "--api-key=FAKE-api-key-0000"]
     }
   }
 }

@@ -24,8 +24,8 @@ func TestLaunchedPackage(t *testing.T) {
 		{"npx", "-y|server-files@1.2.3", npm("server-files", "1.2.3")},
 		{"npx", "-y|@scope/server@1.2.3-beta.1", npm("@scope/server", "1.2.3-beta.1")},
 		{"npx", "--yes|--quiet|--|server-files|--package=other", npm("server-files", "")},
-		{"npx", "-p|server-files@1.0.0|run", npm("server-files", "1.0.0")},
-		{"npx", "-y|--package=server-files|--|run", npm("server-files", "")},
+		{"npx", "-p|server-files@1.0.0|server-files", npm("server-files", "1.0.0")},
+		{"npx", "-y|--package=@scope/server|--|server|--flag", npm("@scope/server", "")},
 		{"/usr/local/bin/npx", "server-files", npm("server-files", "")},
 		{`C:\Program Files\nodejs\NPX.CMD`, "server-files", npm("server-files", "")},
 		// These don't say which version it will be.
@@ -34,6 +34,11 @@ func TestLaunchedPackage(t *testing.T) {
 		{"npx", "server-files@1.2", npm("server-files", "")},
 		{"npx", "server-files@01.2.3", npm("server-files", "")},
 		{"npx", "server-files@1.2.3+build", npm("server-files", "")},
+		// npm takes these for tags, which can be moved to another version.
+		{"npx", "server-files@1.2.3-a..b", npm("server-files", "")},
+		{"npx", "server-files@1.2.3-beta.", npm("server-files", "")},
+		{"npx", "server-files@1.2.3-01", npm("server-files", "")},
+		{"npx", "server-files@99999999999999999999.0.0", npm("server-files", "")},
 		// A capital letter is rare in a version and common in a credential.
 		{"npx", "server-files@1.2.3-FAKE", npm("server-files", "")},
 
@@ -49,7 +54,14 @@ func TestLaunchedPackage(t *testing.T) {
 		{"npx", "-yq|server-files", unknownNPM},
 		{"npx", "-p=other|server-files", unknownNPM},
 		{"npx", "-c|server-files", unknownNPM},
-		{"npx", "-p|a|-p|b|run", unknownNPM},
+		// npx goes on reading options after this one's next argument.
+		{"npx", "--no|server-files|--yes|--package=other", unknownNPM},
+		// Another package's program, or one that isn't from a package.
+		{"npx", "-p|server-files|node|./x.js", unknownNPM},
+		{"npx", "-p|server-files|${X:---package=other}|server-files", unknownNPM},
+		{"npx", "-p|server-files|…|server-files", unknownNPM},
+		{"npx", "-p|server-files||server-files", unknownNPM},
+		{"npx", "-p|a|-p|b|a", unknownNPM},
 		{"npx", "-p|a", unknownNPM},
 		{"npx", "-p", unknownNPM},
 		{"npx", "-p|-y|run", unknownNPM},
@@ -70,7 +82,15 @@ func TestLaunchedPackage(t *testing.T) {
 		{"npx", "${PACKAGE:-server-files}", unknownNPM},
 		{"npx", "server-files\n", unknownNPM},
 		{"npx", strings.Repeat("a", 300), unknownNPM},
+		// It is more likely a key than a name.
+		{"npx", "0123456789abcdef0123456789abcdef", unknownNPM},
+		{"npx", "01234567-89ab-4def-8123-456789abcdef", unknownNPM},
+		{"npx", "server-files@1.0.0-0123456789abcdef", npm("server-files", "")},
 		// A project can bring a program of that name.
+		{"/proc/self/cwd/npx", "server-files", unknownNPM},
+		{"/usr/bin/../../work/npx", "server-files", unknownNPM},
+		{`C:\x\..\npx.cmd`, "server-files", unknownNPM},
+		{"//host/share/npx.cmd", "server-files", unknownNPM},
 		{"./npx", "server-files", unknownNPM},
 		{"tools/npx", "server-files", unknownNPM},
 		{"${CLAUDE_PROJECT_DIR}/npx", "server-files", unknownNPM},
@@ -86,13 +106,15 @@ func TestLaunchedPackage(t *testing.T) {
 		{"uvx", "server-files>=1.2,<2", pypi("server-files", "")},
 		{"uvx", "server-files==1.*", pypi("server-files", "")},
 		{"uvx", "server-files==1.2,!=1.3", pypi("server-files", "")},
-		{"uvx", "--python|3.12|--from|server-files==1.0|run", pypi("server-files", "1.0")},
-		{"uvx", "--from=server-files|run", pypi("server-files", "")},
+		{"uvx", "--python|3.12|--from|server_files==1.0|server-files", pypi("server-files", "1.0")},
+		{"uvx", "--from=server-files[cli]|server_files", pypi("server-files", "")},
 		{"uvx.exe", "--isolated|server-files", pypi("server-files", "")},
 		{"uvx", "python", MCPPackage{Ecosystem: PyPI}}, // not the package of that name
 		{"uvx", "python3@3.12", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "server-files@main", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--with|other|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"uvx", "--from|server-files|python|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uvx", "--from|server-files|${X:---with=other}|server-files", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--from|git+https://a.example/x@1.0|run", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--from|server-files @ https://a.example/x|run", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--from|.|run", MCPPackage{Ecosystem: PyPI}},
@@ -108,6 +130,12 @@ func TestLaunchedPackage(t *testing.T) {
 		{"docker", "run|docker.io/library/a/b", image("library/a/b", "")},
 		{"docker", "run|library/files", image("files", "")},
 		{"docker", "run|files:RELEASE-1", image("files", "")},
+		{"docker", "run|files:0123456789abcdef0123456789abcdef", image("files", "")},
+		{"docker", "run|index.example.com/owner/files:1", image("index.example.com/owner/files", "1")},
+		{"docker", "run|index.example/files", image("index.example/files", "")},
+		{"docker", "run|index.files", image("index.files", "")},
+		{"docker", "run|host:5000/a/files", image("host:5000/a/files", "")},
+		{"docker", "run|host:5000:5000/files", MCPPackage{Ecosystem: Docker}},
 		{"docker", "", MCPPackage{Ecosystem: Docker}},
 		{"docker", "run", MCPPackage{Ecosystem: Docker}},
 		{"docker", "files", MCPPackage{Ecosystem: Docker}},
@@ -132,11 +160,18 @@ func TestLaunchedPackage(t *testing.T) {
 		{"cmd", "/c|npx|-y other|server-files", unknownNPM},
 		{"cmd", `/c|npx|server-files|"`, unknownNPM},
 		{"cmd", "/c|.\\npx|server-files", unknownNPM},
-		{"cmd", "/c|cmd|/c|npx|server-files", MCPPackage{}},
+		{"cmd", "/c|npx -y server-files\r-other", unknownNPM}, // cmd ignores "\r"
+		{"cmd", "/c|npx -y\u00a0server-files other", unknownNPM},
+		{"cmd", "/c|npx -y\vserver-files other", unknownNPM},
+		{"cmd", "/c|npx\r|server-files", unknownNPM},
+		// A launcher runs in these too, but not in the one way that is read.
+		{"cmd", "/c|cmd|/c|npx|server-files", unknownNPM},
+		{"cmd", "/d|/s|/c|npx|server-files", unknownNPM},
+		{"cmd", "/c|call|npx|server-files", unknownNPM},
+		{"cmd", "/c|cd x&&uvx server-files", MCPPackage{Ecosystem: PyPI}},
 		{"cmd", "/c", MCPPackage{}},
 		{"cmd", "/c|", MCPPackage{}},
-		{"cmd", "/c|node|npx", MCPPackage{}},
-		{"cmd", "npx|server-files", MCPPackage{}},
+		{"cmd", "/c|node|C:/npx/server.js", MCPPackage{}},
 
 		{"node", "npx|server-files", MCPPackage{}},
 		{"npx-server", "server-files", MCPPackage{}},
@@ -180,7 +215,13 @@ func TestInventoryMCPPackage(t *testing.T) {
 		{"environment isn't an object", `"command":"npx","args":["server-files@1.0.0"],"env":["npm_config_package"]`, files, nil},
 		{"other-case args", `"command":"npx","args":["server-files@1.0.0"],"Args":["other"]`, unknownNPM, ErrIncomplete},
 		{"other-case env", `"command":"npx","args":["server-files@1.0.0"],"ENV":{}`, unknownNPM, ErrIncomplete},
-		{"other field", `"command":"npx","args":["server-files@1.0.0"],"cwd":"/x"`, files, nil},
+		{"other field", `"command":"npx","args":["server-files@1.0.0"],"timeout":1`, files, nil},
+		// npm and uv read settings in the working folder and the home folder.
+		{"folder", `"cwd":"/x","command":"npx","args":["server-files@1.0.0"]`, unknownNPM, nil},
+		{"file with the environment", `"command":"npx","args":["server-files@1.0.0"],"envFile":".env"`, unknownNPM, nil},
+		{"home folder", `"command":"npx","args":["server-files@1.0.0"],"env":{"HOME":"/x"}`, unknownNPM, nil},
+		{"search path", `"command":"npx","args":["server-files@1.0.0"],"env":{"Path":"tools"}`, unknownNPM, nil},
+		{"longer than a variable's name", `"command":"npx","args":["server-files@1.0.0"],"env":{"PATH_TO_FILES":"x"}`, files, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

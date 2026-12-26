@@ -78,14 +78,14 @@ func assertServers(t *testing.T, got, want []MCPServer) {
 		return
 	}
 	t.Errorf("got %d servers, want %d in this order", len(got), len(want))
-	for _, s := range got {
-		if !slices.Contains(want, s) {
-			t.Errorf("unexpected %+v", s)
+	for i := range got {
+		if !slices.Contains(want, got[i]) {
+			t.Errorf("unexpected %+v", got[i])
 		}
 	}
-	for _, w := range want {
-		if !slices.Contains(got, w) {
-			t.Errorf("missing %+v", w)
+	for i := range want {
+		if !slices.Contains(got, want[i]) {
+			t.Errorf("missing %+v", want[i])
 		}
 	}
 }
@@ -415,6 +415,23 @@ func TestParseMCPConfigTooMuchText(t *testing.T) {
 	}
 }
 
+// The names in a server's environment are looked at too, and there can be
+// millions.
+func TestParseMCPConfigTooMuchEnvironment(t *testing.T) {
+	const name = `"0123456789"`
+	config := `{"mcpServers":{"a":{"command":"x","args":["12345"],"env":{` + name + `:1,` + name + `:1}}}}`
+	for _, tt := range []struct {
+		text    int
+		wantErr error
+	}{{27, nil}, {26, ErrIncomplete}, {16, ErrIncomplete}, {4, ErrIncomplete}} {
+		limits := mcpLimits{servers: 1, text: tt.text}
+		_, err := parseMCPConfig(t.Context(), []byte(config), "mcp.json", &limits)
+		if !errors.Is(err, tt.wantErr) {
+			t.Errorf("with %d bytes: got error %v, want %v", tt.text, err, tt.wantErr)
+		}
+	}
+}
+
 func TestMCPPrograms(t *testing.T) {
 	tests := []struct{ command, want string }{
 		{"npx", "npx"},
@@ -618,6 +635,9 @@ func TestInventoryMCPLinks(t *testing.T) {
 		{"Cursor's plugins", ".cursor/plugins", "../dotfiles/empty", nil, errs{".cursor/plugins": ErrLinkNotFollowed}},
 		{"Cursor's local plugins", ".cursor/plugins/local", "../../dotfiles/empty", nil, errs{".cursor/plugins/local": ErrLinkNotFollowed}},
 		{"versions of a Cursor plugin", ".cursor/plugins/cache/m/p", "../../../../dotfiles/empty", nil, errs{".cursor/plugins/cache/m/p": ErrLinkNotFollowed}},
+		{"Cursor plugin in bin", ".cursor/plugins/cache/m/bin/v", "../../../../../dotfiles/full", server(".cursor/plugins/cache/m/bin/v/mcp.json"), nil},
+		{"versions of a Cursor plugin in bin", ".cursor/plugins/cache/bin/claude", "../../../../dotfiles/empty", nil, errs{".cursor/plugins/cache/bin/claude": ErrLinkNotFollowed}},
+		{"folder in bin", "bin/.codeium", "../dotfiles/full", server("bin/.codeium/mcp_config.json"), nil},
 		{"Claude Code's folder", ".claude", "dotfiles/empty", nil, nil},
 		{"Claude Code's folder outside", ".claude", outside, nil, errs{".claude": ErrLinkNotFollowed}},
 

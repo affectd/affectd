@@ -379,7 +379,8 @@ func FuzzExtractMCP(f *testing.F) {
 // FuzzMCPSecret puts a secret, with anything around it, everywhere that a
 // configuration can hold one. It must never get into the result or an error.
 func FuzzMCPSecret(f *testing.F) {
-	const secret = "FAKE-npm-token-0000"
+	// Most credentials have capital letters, are hexadecimal, or both.
+	secrets := []string{"FAKE-npm-token-0000", "fa4e0000fa4e0000fa4e0000fa4e0000"}
 	for _, around := range [][2]string{
 		{"", ""}, {"Bearer ", ""}, {"--api-key=", ""}, {"--token ", " -y"}, {"-e KEY=", " image"},
 		{"postgres://user:", "@db.example.com/x"}, {"@", "@"}, {"/", "/"}, {"?key=", "#"}, {"\"", "\\"},
@@ -390,61 +391,71 @@ func FuzzMCPSecret(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, before, after string) {
-		value := before + secret + after
-		server := map[string]any{
-			"command":       "npx " + value,
-			"args":          []string{value, "--key=" + value, "--key", value},
-			"env":           map[string]string{"KEY": value, value: "x"},
-			"envFile":       value,
-			"headers":       map[string]string{"Authorization": value, value: "x"},
-			"headersHelper": value,
-			"auth":          map[string]string{"CLIENT_SECRET": value},
-			"url":           "https://mcp.example.com/" + value,
-			"serverUrl":     "https://mcp.example.com?key=" + value,
-			value:           value,
-		}
-		servers := map[string]any{
-			"every field":      server,
-			"value in command": map[string]string{"command": "KEY=" + value + " npx"},
-			"https://user:x@mcp.example.com/?key=" + secret: map[string]string{"command": "npx"},
-			"command is a list": map[string]any{
-				"command": []string{"npx", value},
-			},
-		}
-		// A launcher's package is recorded, and the secret can be in its place.
-		for program, start := range map[string][]string{"npx": {"-y"}, "uvx": {"--from"}, "docker": {"run", "--rm"}, "cmd": {"/c", "npx"}} {
-			servers[program] = map[string]any{"command": program, "args": append(slices.Clone(start), value, "run")}
-			servers[program+" with a version"] = map[string]any{"command": program, "args": append(slices.Clone(start), "server@"+value, "run")}
-		}
-		// These end the user name and password, or the default value, so what
-		// follows isn't in the same place any more.
-		if !strings.ContainsAny(value, `/\?#`) {
-			servers["password"] = map[string]string{"url": "https://user:" + value + "@mcp.example.com/"}
-			// An "@" makes what is before it the user, and the secret the host.
-			if !strings.Contains(before, "@") {
-				servers["port"] = map[string]string{"url": "https://mcp.example.com:" + value + "/"}
+		for _, secret := range secrets {
+			value := before + secret + after
+			servers := serversWithSecret(before, secret, after)
+			config, err := json.Marshal(map[string]any{
+				"mcpServers": servers,
+				"projects":   map[string]any{"/p": map[string]any{"mcpServers": servers, "history": []string{value}}},
+				value:        value,
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if !strings.Contains(value, "}") {
-			servers["default"] = map[string]string{"command": "./x${KEY:-" + value + "}", "url": "https://a${KEY:-" + value + "}.example.com"}
-			servers["nested default"] = map[string]string{"command": "./x${A:-${B}" + value + "}", "url": "https://a${A:-${B}" + value + "}.example.com"}
-			servers["leading nested default"] = map[string]string{"command": "${A:-${B}" + value + "}", "url": "${A:-https://${B}" + value + "}.example.com"}
-		}
-		config, err := json.Marshal(map[string]any{
-			"mcpServers": servers,
-			"projects":   map[string]any{"/p": map[string]any{"mcpServers": servers, "history": []string{value}}},
-			value:        value,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, file := range mcpFuzzFiles {
-			for _, data := range [][]byte{config, append([]byte("// "+value+"\n"), config...), config[:len(config)*2/3]} {
-				found, err := extractMCP(t, file, data)
-				if out := fmt.Sprintf("%+v %v", found, err); strings.Contains(out, secret) {
-					t.Errorf("%s: the secret got out: %s", file, out)
+			for _, file := range mcpFuzzFiles {
+				for _, data := range [][]byte{config, append([]byte("// "+value+"\n"), config...), config[:len(config)*2/3]} {
+					found, err := extractMCP(t, file, data)
+					if out := fmt.Sprintf("%+v %v", found, err); strings.Contains(out, secret) {
+						t.Errorf("%s: the secret got out: %s", file, out)
+					}
 				}
 			}
 		}
 	})
+}
+
+// serversWithSecret returns the entries of servers that hold the secret, in
+// every place that an entry has.
+func serversWithSecret(before, secret, after string) map[string]any {
+	value := before + secret + after
+	server := map[string]any{
+		"command":       "npx " + value,
+		"args":          []string{value, "--key=" + value, "--key", value},
+		"env":           map[string]string{"KEY": value, value: "x"},
+		"envFile":       value,
+		"headers":       map[string]string{"Authorization": value, value: "x"},
+		"headersHelper": value,
+		"auth":          map[string]string{"CLIENT_SECRET": value},
+		"url":           "https://mcp.example.com/" + value,
+		"serverUrl":     "https://mcp.example.com?key=" + value,
+		value:           value,
+	}
+	servers := map[string]any{
+		"every field":      server,
+		"value in command": map[string]string{"command": "KEY=" + value + " npx"},
+		"https://user:x@mcp.example.com/?key=" + secret: map[string]string{"command": "npx"},
+		"command is a list": map[string]any{
+			"command": []string{"npx", value},
+		},
+	}
+	// A launcher's package is recorded, and the secret can be in its place.
+	for program, start := range map[string][]string{"npx": {"-y"}, "uvx": {"--from"}, "docker": {"run", "--rm"}, "cmd": {"/c", "npx"}} {
+		servers[program] = map[string]any{"command": program, "args": append(slices.Clone(start), value, value)}
+		servers[program+" with a version"] = map[string]any{"command": program, "args": append(slices.Clone(start), "server@"+value, "server")}
+	}
+	// These end the user name and password, or the default value, so what
+	// follows isn't in the same place any more.
+	if !strings.ContainsAny(value, `/\?#`) {
+		servers["password"] = map[string]string{"url": "https://user:" + value + "@mcp.example.com/"}
+		// An "@" makes what is before it the user, and the secret the host.
+		if !strings.Contains(before, "@") {
+			servers["port"] = map[string]string{"url": "https://mcp.example.com:" + value + "/"}
+		}
+	}
+	if !strings.Contains(value, "}") {
+		servers["default"] = map[string]string{"command": "./x${KEY:-" + value + "}", "url": "https://a${KEY:-" + value + "}.example.com"}
+		servers["nested default"] = map[string]string{"command": "./x${A:-${B}" + value + "}", "url": "https://a${A:-${B}" + value + "}.example.com"}
+		servers["leading nested default"] = map[string]string{"command": "${A:-${B}" + value + "}", "url": "${A:-https://${B}" + value + "}.example.com"}
+	}
+	return servers
 }

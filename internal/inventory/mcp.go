@@ -36,9 +36,9 @@ type MCPServer struct {
 	// is empty for a server that the tool connects to. It ends in "…" if the
 	// configuration has more in the same place, such as arguments.
 	Command string
-	// Package is what Command runs if it is a launcher: npx, uvx, docker, or cmd
-	// with one of them. It is empty for any other program, even one that also
-	// runs a package, such as bunx or a script.
+	// Package is what Command runs if it is a launcher: npx, uvx, docker, or
+	// Windows' cmd with one of them. It is empty for any other program, even one
+	// that also runs a package, such as bunx or a script.
 	Package MCPPackage
 	// URL is the scheme, host and port that the tool connects to, without the
 	// rest of the address. It is empty for a server that the tool starts, and
@@ -63,8 +63,9 @@ const (
 	// maxMCPServers is how many servers are read from one file. The file's
 	// size alone would allow millions.
 	maxMCPServers = 10_000
-	// maxMCPTextSize bounds the names, commands and URLs in one file that are
-	// looked at. 10,000 of the longest would take 16 seconds.
+	// maxMCPTextSize bounds the text in one file that is looked at: names,
+	// commands, arguments, URLs and names in the environment. 10,000 of the
+	// longest names, commands and URLs would take 16 seconds.
 	maxMCPTextSize = 4 << 20
 	// maxMCPLinks is how many paths are tried in one scan, counting each link
 	// and what can be behind it. Most of them don't exist. One can take 40 ms if
@@ -143,13 +144,13 @@ func endsInPath(p, end string) bool {
 // Only relative links can be read. safeio refuses absolute ones, which every
 // Windows junction is, and the scan reports those.
 func linkedMCPConfigs(p string) (configs []string, more bool) {
-	// A link in bin is to a program. Claude Code's installer makes an absolute
-	// one, bin/claude, on every machine.
+	// In bin, these two names are programs. Claude Code's installer makes an
+	// absolute link, bin/claude, on every machine.
 	inBin := strings.EqualFold(path.Base(path.Dir(p)), "bin")
 	lower := toLower(p)
 	for _, file := range mcpConfigFiles {
 		for end := file; end != "."; end = path.Dir(end) {
-			if !endsInPath(lower, end) || end != file && inBin {
+			if !endsInPath(lower, end) || inBin && (end == "Claude" || end == "devin") {
 				continue
 			}
 			if rest := file[len(end):]; strings.Contains(rest, "*") {
@@ -170,19 +171,19 @@ func (s mcpServers) sorted() []MCPServer {
 		return cmp.Or(
 			cmp.Compare(a.Name, b.Name),
 			cmp.Compare(a.Command, b.Command),
-			cmp.Compare(a.URL, b.URL),
-			cmp.Compare(a.Source, b.Source),
-			cmp.Compare(a.Project, b.Project),
 			cmp.Compare(a.Package.Ecosystem, b.Package.Ecosystem),
 			cmp.Compare(a.Package.Name, b.Package.Name),
 			cmp.Compare(a.Package.Version, b.Package.Version),
+			cmp.Compare(a.URL, b.URL),
+			cmp.Compare(a.Source, b.Source),
+			cmp.Compare(a.Project, b.Project),
 		)
 	})
 }
 
 // mcpExtractors returns the extractors for MCP servers: one for the files that
 // the walk finds, and one for those behind links. They add the servers to found
-// and never return a package, because a server has no version or ecosystem.
+// and never return a package, because a server's package isn't an installed one.
 //
 // SCALIBR has no extractor for them.
 func mcpExtractors(found mcpServers) []ecosystemExtractor {
@@ -262,9 +263,9 @@ func (m mcpConfig) Extract(ctx context.Context, input *filesystem.ScanInput) (sc
 		return scalibrinv.Inventory{}, err
 	}
 	servers, err := parseMCPConfig(ctx, buf.Bytes(), path.Base(input.Path), &target.limits)
-	for _, s := range servers {
-		s.Source = input.Path
-		m.found[s] = true
+	for i := range servers {
+		servers[i].Source = input.Path
+		m.found[servers[i]] = true
 	}
 	return scalibrinv.Inventory{}, err
 }
@@ -420,7 +421,7 @@ type mcpEntry struct {
 
 func (p *mcpParser) entry() (mcpEntry, error) {
 	var e mcpEntry
-	clear := true
+	known := true // what the arguments mean
 	err := p.members(func(key string) (err error) {
 		switch key {
 		case "command":
@@ -430,20 +431,24 @@ func (p *mcpParser) entry() (mcpEntry, error) {
 		case "env":
 			var changes bool
 			changes, err = p.changesLauncher()
-			clear = clear && !changes
+			known = known && !changes
+		case "cwd", "envFile":
+			// The settings that a launcher reads can be there.
+			known = false
+			err = p.dec.SkipValue()
 		case "url":
 			e.url, err = p.text()
 		case "serverUrl": // Windsurf's name for it
 			e.serverURL, err = p.text()
 		default:
-			if p.checkCase(key, "command", "args", "env", "url", "serverUrl") {
-				clear = false
+			if p.checkCase(key, "command", "args", "env", "cwd", "envFile", "url", "serverUrl") {
+				known = false
 			}
 			err = p.dec.SkipValue()
 		}
 		return err
 	})
-	if !clear || err != nil {
+	if !known || err != nil {
 		e.args = nil
 	}
 	return e, err
@@ -468,6 +473,9 @@ func (p *mcpParser) arguments() ([]string, error) {
 			continue
 		}
 		arg, err := p.text()
+		if err == nil {
+			err = p.take(arg)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -480,19 +488,38 @@ func (p *mcpParser) arguments() ([]string, error) {
 	return args, err
 }
 
-// launcherVariables are the starts of the environment variables that set a
-// launcher's options, in lower case.
-var launcherVariables = []string{"npm_config_", "uv_", "docker_"}
+// take takes text that is looked at from what may still be.
+func (p *mcpParser) take(text string) error {
+	if p.limits.text -= len(text); p.limits.text < 0 {
+		return ErrIncomplete
+	}
+	return nil
+}
 
-// changesLauncher reads the environment that comes next, and reports whether a
-// launcher takes any of it for options. Only the names are looked at.
+// The environment variables, in lower case, that can change which launcher runs
+// or what it does: by its options, by where it finds itself and its settings, or
+// by code that is loaded into it.
+var (
+	launcherPrefixes  = []string{"npm_config_", "uv_", "docker_", "xdg_", "ld_", "dyld_"}
+	launcherVariables = map[string]bool{
+		"path": true, "pathext": true, "comspec": true,
+		"home": true, "homedrive": true, "homepath": true, "userprofile": true, "appdata": true,
+		"node_options": true, "pythonpath": true, "pythonhome": true,
+	}
+)
+
+// changesLauncher reads the environment that comes next, and reports whether any
+// of it can change what a launcher runs. Only the names are looked at.
 func (p *mcpParser) changesLauncher() (changes bool, err error) {
 	if p.dec.PeekKind() != jsontext.KindBeginObject {
 		return false, p.dec.SkipValue()
 	}
 	err = p.members(func(name string) error {
+		if err := p.take(name); err != nil {
+			return err
+		}
 		name = strings.ToLower(name)
-		if slices.ContainsFunc(launcherVariables, func(start string) bool { return strings.HasPrefix(name, start) }) {
+		if launcherVariables[name] || slices.ContainsFunc(launcherPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
 			changes = true
 		}
 		return p.dec.SkipValue()
