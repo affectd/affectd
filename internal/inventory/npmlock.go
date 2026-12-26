@@ -9,7 +9,6 @@ import (
 	"maps"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/google/osv-scalibr/extractor"
@@ -422,13 +421,14 @@ func isAlias(version string) bool {
 // version, or for a repository on GitHub.
 var npmName = regexp.MustCompile(`^(@[\w.~!*'()-]+/)?[\w.~!*'()-]+$`)
 
-// addressPrefixes are how the addresses start that npm writes in "resolved".
-var addressPrefixes = []string{"https://", "http://", "file:", "git+", "git://"}
+// address matches how the addresses start that npm writes in "resolved". The whole
+// scheme matters: npm takes "git+?||6.6.6" for a range.
+var address = regexp.MustCompile(`^(https?://|file:|git(\+[a-z]+)?://)`)
 
 // isAddress reports whether resolved is an address, or empty. npm takes anything
 // else for a version, a tag or an alias, and installs that.
 func isAddress(resolved string) bool {
-	return resolved == "" || slices.ContainsFunc(addressPrefixes, func(prefix string) bool { return strings.HasPrefix(resolved, prefix) })
+	return resolved == "" || address.MatchString(resolved)
 }
 
 // nameFromFolder returns the name of the package at the lockfile's path p, as

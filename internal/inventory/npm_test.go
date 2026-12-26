@@ -439,10 +439,10 @@ func TestInventoryNpmLockfileMisleading(t *testing.T) {
 		{"folder of a workspace", lock, v3("packages/evil@next", `"version":"6.6.6"`), []Package{{Ecosystem: NPM, Name: "evil@next", Version: "6.6.6"}}, nil},
 		{"alias of a range", lock, v1("safe", `"version":"npm:evil@~6.6.6"`), append(evil(""), Package{Ecosystem: NPM, Name: "safe"}), nil},
 	}
-	for _, resolved := range []string{"6.6.6", "x@6.6.6", "x@npm:evil@6.6.6", "latest", "u/evil", "evil.tgz", " https://example.com/evil.tgz"} {
+	for _, resolved := range []string{"6.6.6", "x@6.6.6", "x@npm:evil@6.6.6", "latest", "u/evil", "evil.tgz", " https://example.com/evil.tgz", "git+?||6.6.6", "git+u/evil", "git+x:y@github.com/u/evil"} {
 		tests = append(tests, npmFileTest{"resolved " + resolved, lock, v3("node_modules/safe", `"version":"1.0.0","resolved":"`+resolved+`"`), nil, ErrUnparsable})
 	}
-	for _, resolved := range []string{"https://example.com/evil.tgz", "http://example.com/evil.tgz", "file:evil.tgz", "git+ssh://git@example.com/evil.git#0000", "git://example.com/evil.git#0000", ""} {
+	for _, resolved := range []string{"https://example.com/evil.tgz", "http://example.com/evil.tgz", "file:evil.tgz", "git+ssh://git@example.com/evil.git#0000", "git+https://example.com/evil.git#0000", "git+file:///evil.git#0000", "git://example.com/evil.git#0000", ""} {
 		tests = append(tests, npmFileTest{"address " + resolved, lock, v3("node_modules/evil", `"version":"6.6.6","resolved":"`+resolved+`"`), evil("6.6.6"), nil})
 	}
 	for _, version := range []string{"~6.6.6", "6.6.6 || 6.6.6", "6.6", "latest", "evil.tgz", "06.6.6", "6.6.6-01", "6.6.6-", "6.6.6-a..b", "6.6.6beta", "1.0.0+a || 6.6.6", "1.0.0+a >0", "1.0.0+", "1.0.9007199254740992"} {
