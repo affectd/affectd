@@ -231,3 +231,17 @@ func TestInventoryUnreadablePackage(t *testing.T) {
 	assertPackages(t, res.Packages, want)
 	assertErrors(t, res, wantErrs)
 }
+
+// The parent of a link is the folder that holds its target, so the path's text
+// doesn't say which folder is scanned.
+func TestInventoryPackagesRootBehindLink(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"node_modules/evil/package.json": `{"name":"evil","version":"6.6.6"}`})
+	writeLinks(t, dir, map[string]string{"link": "node_modules/evil", "here": "."})
+	t.Chdir(filepath.Join(dir, "here"))
+	for _, name := range []string{dir + "/link/..", "link/..", "link/../evil", "./link"} {
+		if res, err := Scan(t.Context(), openRoot(t, name)); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
+	}
+}

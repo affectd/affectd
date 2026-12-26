@@ -120,6 +120,7 @@ var pypiFuzzFiles = []struct{ name, seed string }{
 	{"requirements.txt", "requirements.txt"},
 	{"x-1.0.dist-info/METADATA", venv + "claims_other_name-6.6.6.dist-info/METADATA"},
 	{"x.egg-info", venv + "distutils_file-0.8-py3.12.egg-info"},
+	{"x-1.0.dist-info/PKG-INFO", venv + "claims_other_name-6.6.6.dist-info/METADATA"},
 }
 
 func readSeed(f *testing.F, name string) []byte {
@@ -141,6 +142,8 @@ func FuzzExtractPyPI(f *testing.F) {
 	f.Add(uint8(5), []byte("\xff\xfes\x00i\x00x\x00=\x00=\x001\x00"))
 	f.Add(uint8(4), []byte(`{"docs":{"a":{"version":"===1"},"b":{"version":1}},"x":[]}`))
 	f.Add(uint8(5), []byte("# coding: latin-1\n\x85a (==1,<2)\r--requirement=b.txt"))
+	f.Add(uint8(5), []byte("# coding: cp1252\n-e git+https://x/a.git\n-r ../x/./requirements.txt\na@b.whl[x]\nc===${X}"))
+	f.Add(uint8(2), []byte("[[ \"distribution\" ]]\nname = \"a\"\ndistribution = 1"))
 	f.Add(uint8(5), []byte("-r other.txt\nsix==1.0 \\\n --hash=x"))
 
 	exs, err := pypiExtractors()
@@ -173,7 +176,7 @@ func FuzzExtractPyPI(f *testing.F) {
 				t.Errorf("error %q is not exactly one of the scanner's own", e.Err)
 			}
 		}
-		if strings.HasSuffix(name, "METADATA") {
+		if strings.HasPrefix(name, "x-1.0.dist-info/") {
 			assertInstalledX(t, res.Packages)
 		}
 	})

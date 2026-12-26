@@ -263,3 +263,17 @@ func TestInventoryInstalledManifest(t *testing.T) {
 		})
 	}
 }
+
+// Deep inside a package, too, nothing says that the root is in one.
+func TestInventoryRootInsidePackage(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"node_modules/evil/lib", "node_modules/.pnpm/evil@6.6.6", "Node_Modules/@scope/evil/a/b",
+		"lib/site-packages/evil/lib", "lib/dist-packages/evil/a/b",
+	} {
+		fakemachine.WriteFiles(t, dir, map[string]string{name + "/requirements.txt": "six==1.16.0\n"})
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
+	}
+}
