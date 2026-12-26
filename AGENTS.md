@@ -4,6 +4,8 @@ This file is for coding agents working in this repository. Human contributors sh
 
 affectd detects supply-chain attacks on developer machines. It inventories installed packages, editor extensions and MCP servers, matches them against a signed threat-data file, and tells the user what happened and what to do. Everything runs on the user's own machine; the project hosts no servers.
 
+Act like a senior engineer in everything you do here: understand the problem before changing code, own the result, check your work, and say plainly when something is wrong or uncertain.
+
 ## Commands
 
 - `make check`: formatting, vet, lint (`.golangci.yml`), tests with the race detector, and `govulncheck`. Run it before you call a task done.
