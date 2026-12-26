@@ -80,6 +80,48 @@ func TestInventoryNpm(t *testing.T) {
 	}
 }
 
+// Files crafted to hide a package either give its name or an error.
+func TestInventoryNpmCrafted(t *testing.T) {
+	const (
+		npm1, npm2   = "npm-lock-1/package-lock.json", "npm-lock-2/package-lock.json"
+		pnpm, merge  = "pnpm-9/pnpm-lock.yaml", "pnpm-9-merge/pnpm-lock.yaml"
+		yarn1, yarn4 = "yarn-1/yarn.lock", "yarn-4/yarn.lock"
+	)
+	res := scanDir(t, filepath.Join("..", "..", "testdata", "fixtures", "npm-crafted"))
+	assertPackages(t, res.Packages, []Package{
+		{NPM, "evil-escaped", "6.6.6", []string{yarn1}},
+		{NPM, "evil-renamed", "6.6.6", []string{pnpm}},
+		{NPM, "evil-resolution", "6.6.6", []string{yarn4}},
+		{NPM, "evil-second-name", "6.6.6", []string{yarn1}},
+		{NPM, "evil-snapshot", "6.6.6", []string{pnpm}},
+		{NPM, "evil-tag", "6.6.6", []string{yarn4}},
+		{NPM, "evil-two-versions", "6.6.6", []string{yarn1}},
+		{NPM, "local-folder", "", []string{pnpm}},
+		{NPM, "safe", "1.0.0", []string{merge, pnpm}},
+		{NPM, "safe", "6.6.6", []string{yarn1, yarn4}},
+		{NPM, "safe-in-packages", "1.0.0", []string{npm2}},
+	})
+	assertErrors(t, res, map[string]error{
+		npm1:  ErrUnparsable, // an alias written as "NPM:"
+		npm2:  ErrIncomplete, // a package that only npm 6 sees
+		merge: ErrIncomplete, // a package that YAML merges in
+		yarn1: ErrIncomplete, // an entry with two versions
+	})
+}
+
+// assertErrors checks that res has exactly one error for each path in want.
+func assertErrors(t *testing.T, res *Result, want map[string]error) {
+	t.Helper()
+	if len(res.Errors) != len(want) {
+		t.Errorf("Errors = %v, want %v", res.Errors, want)
+	}
+	for _, e := range res.Errors {
+		if err := want[e.Path]; err == nil || !errors.Is(e, err) {
+			t.Errorf("unexpected error %v", e)
+		}
+	}
+}
+
 func assertPackages(t *testing.T, got, want []Package) {
 	t.Helper()
 	if slices.EqualFunc(got, want, equalPackage) {

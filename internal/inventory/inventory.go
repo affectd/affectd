@@ -1,6 +1,7 @@
 // Package inventory lists what is installed under a scan root: packages from
 // lockfiles and from installed package directories. It parses with
-// OSV-SCALIBR's extractors and reads every file through internal/safeio.
+// OSV-SCALIBR's extractors, except for yarn.lock and pnpm-lock.yaml, and reads
+// every file through internal/safeio.
 // Each new ecosystem is another set of extractors here, never a special case
 // in matching.
 //
@@ -19,9 +20,8 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	pathpkg "path"
+	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
 
@@ -88,7 +88,8 @@ func (e FileError) Unwrap() error { return e.Err }
 type Result struct {
 	// Packages are sorted by ecosystem, name and version, one per version.
 	Packages []Package
-	// Errors are the files that were skipped, in the order the walk met them.
+	// Errors are the files that weren't read or not fully, and the links that may
+	// hide packages, in the order the walk met them.
 	Errors []FileError
 }
 
@@ -102,16 +103,35 @@ var (
 	// ErrLinkNotFollowed means a link has a name that the scan looks for. Its
 	// target is scanned only if the walk finds it under such a name too.
 	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
+	// ErrPackagesRoot means the scan root is a node_modules folder, a scope's
+	// folder in one, or the folder of a package in one.
+	ErrPackagesRoot = errors.New("scan root is an installed package or a folder of them; scan the project that it is in")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
 // Scan walks root and returns every package its lockfiles and installed
-// package directories list. Files it can't read or parse are reported in
-// Result.Errors and skipped. It returns an error only if the walk itself
-// fails, such as when ctx is done or root can't be read.
+// package directories list. Files that it can't read whole and links that may
+// hide packages are reported in Result.Errors. It returns an error only if root
+// is an installed package or a folder of them, or the walk itself fails, such as
+// when ctx is done or root can't be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
+	// Installed packages are recognised by their path below the root, so these
+	// wouldn't be found.
+	dir, err := filepath.Abs(root.Name())
+	if err != nil {
+		return nil, fmt.Errorf("inventory: %w", err)
+	}
+	target, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		target = dir // Windows can open some folders that this can't resolve
+	}
+	for _, p := range []string{filepath.ToSlash(dir), filepath.ToSlash(target)} {
+		if _, ok := packageFolder(p); ok || holdsPackages(p) {
+			return nil, fmt.Errorf("inventory: scan %q: %w", dir, ErrPackagesRoot)
+		}
+	}
 	npm, err := npmExtractors()
 	if err != nil {
 		return nil, err
@@ -124,7 +144,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 }
 
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
-	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, folders: map[string]bool{}}
+	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
 		if err != nil && path == "." {
 			return err // nothing was scanned, which isn't an empty inventory
@@ -133,16 +153,13 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			// Recorded, and the walk goes on past the directory it couldn't
 			// read: one unreadable directory mustn't end the scan.
 			s.errors = append(s.errors, FileError{path, err})
-			if _, ok := s.folders[path]; ok {
-				s.folders[path] = true // unread, so it may hold anything
-			}
+			s.npm.unreadable(path)
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
-		s.trackFolder(path, d)
+		s.npm.visit(path, d)
 		// Links aren't followed: whatever they point to inside the root is
-		// reached by the walk itself, though maybe under a name that no
-		// extractor wants. Directories, FIFOs, sockets and devices hold no
-		// packages.
+		// reached by the walk itself, though maybe under a name that hides what
+		// it is. Directories, FIFOs, sockets and devices hold no packages.
 		switch {
 		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
@@ -170,29 +187,7 @@ type scanner struct {
 	extractors []ecosystemExtractor
 	found      map[key]map[string]bool // version → the files that list it
 	errors     []FileError
-	// folders are the npm package folders in which no package.json has been
-	// met, and whether they hold anything but other packages.
-	folders map[string]bool
-}
-
-// trackFolder keeps s.folders up to date for the entry at path. The walk
-// reaches a folder before anything in it.
-func (s *scanner) trackFolder(path string, d fs.DirEntry) {
-	dir, base := pathpkg.Split(path)
-	dir = strings.TrimSuffix(dir, "/")
-	if _, ok := s.folders[dir]; ok {
-		switch {
-		case d.Type().IsRegular() && strings.EqualFold(base, "package.json"):
-			delete(s.folders, dir)
-		case !strings.EqualFold(base, "node_modules"):
-			s.folders[dir] = true
-		}
-	}
-	if d.IsDir() {
-		if _, ok := packageFolder(path); ok {
-			s.folders[path] = false
-		}
-	}
+	npm        npmFolders
 }
 
 // isLink reports whether a directory entry of this type is a link. Go calls a
@@ -201,22 +196,22 @@ func isLink(mode fs.FileMode) bool {
 	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
-// skipLink reports the link at path if an extractor wants a file of that name,
-// and the package that the path itself names.
+// skipLink reports the link at path if an extractor wants a file of that name or
+// it hides installed packages, and the package that the path itself names.
 func (s *scanner) skipLink(path string, d fs.DirEntry) {
 	api := newFileAPI(path, d)
-	reported := false
+	hides := hidesPackages(s.root, path)
 	for _, ex := range s.extractors {
 		if wanted, err := fileRequired(ex, api); !wanted && err == nil {
 			continue
 		}
-		if !reported {
-			s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
-			reported = true
-		}
+		hides = true
 		for _, p := range ex.namedBy(path) {
 			s.add(p, path)
 		}
+	}
+	if hides {
+		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
 	}
 }
 
@@ -251,7 +246,7 @@ func (s *scanner) add(p Package, path string) {
 }
 
 func (s *scanner) result() *Result {
-	for folder, used := range s.folders {
+	for folder, used := range s.npm {
 		if name, _ := packageFolder(folder); used {
 			s.add(Package{Ecosystem: NPM, Name: name}, folder)
 		}

@@ -1,0 +1,12 @@
+lockfileVersion: '9.0'
+
+hidden: &hidden
+  evil-merged@6.6.6:
+    resolution: {integrity: sha512-FAKE-integrity-0008}
+
+packages:
+
+  <<: *hidden
+
+  safe@1.0.0:
+    resolution: {integrity: sha512-FAKE-integrity-0009}
