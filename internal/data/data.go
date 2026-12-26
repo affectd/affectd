@@ -37,7 +37,8 @@ var (
 	ErrOlder = errors.New("threat data is older than the installed copy")
 )
 
-// Limits from decision 0015. The builder enforces the same ones, so a file it
+// Limits from decision 0015, with the version length that decision 0018 raised to
+// the longest that npm allows. The builder enforces the same ones, so a file it
 // publishes never fails a device's checks.
 const (
 	maxDownload     = 64 << 20
@@ -47,7 +48,7 @@ const (
 	maxWindow       = 8 << 20
 
 	maxIDLen        = 128
-	maxVersionLen   = 128
+	maxVersionLen   = 256
 	maxEcosystemLen = 64
 	maxSourceLen    = 64
 	maxNameLen      = 512

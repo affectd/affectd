@@ -26,10 +26,28 @@ func Decode(ctx context.Context, r io.Reader, each func(*datapb.Record) error) (
 	return decode(ctx, r, maxDecompressed, each)
 }
 
-// ReadHeader returns the header of the installed data file in dir. Its error
-// wraps fs.ErrNotExist if no file is installed, and ErrInvalid if the file
-// is damaged.
+// Read is [Decode] for the data file in dir. Its error wraps fs.ErrNotExist if
+// there is none, and [ErrInvalid] if the file is damaged.
+func Read(ctx context.Context, dir string, each func(*datapb.Record) error) (*datapb.Header, error) {
+	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) { return Decode(ctx, r, each) })
+}
+
+// ReadHeader is [Read] for the header alone.
 func ReadHeader(ctx context.Context, dir string) (*datapb.Header, error) {
+	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) {
+		dec, err := newDecoder(r)
+		if err != nil {
+			return nil, err
+		}
+		defer dec.Close()
+		// Only one message of at most 64 KiB is read, so the decompressed size
+		// needs no cap here.
+		return readHeader(bufio.NewReaderSize(dec, maxMessage))
+	})
+}
+
+// readFile opens the data file in dir for read.
+func readFile(ctx context.Context, dir string, read func(io.Reader) (*datapb.Header, error)) (*datapb.Header, error) {
 	root, err := safeio.OpenRoot(dir)
 	if err != nil {
 		return nil, err
@@ -40,14 +58,7 @@ func ReadHeader(ctx context.Context, dir string) (*datapb.Header, error) {
 		return nil, err
 	}
 	defer f.Close() //nolint:errcheck // read-only, so closing can't lose data
-	dec, err := newDecoder(f)
-	if err != nil {
-		return nil, err
-	}
-	defer dec.Close()
-	// Only one message of at most 64 KiB is read, so the decompressed size
-	// needs no cap here.
-	return readHeader(bufio.NewReaderSize(dec, maxMessage))
+	return read(f)
 }
 
 // decode is Decode with the decompressed-size limit as a parameter, so tests
@@ -200,16 +211,24 @@ func checkAffected(a *datapb.Affected) error {
 		}
 	}
 	for _, rng := range a.GetRanges() {
-		if t := rng.GetType(); t != datapb.RangeType_RANGE_TYPE_SEMVER && t != datapb.RangeType_RANGE_TYPE_ECOSYSTEM {
-			return fmt.Errorf("range type %d isn't one this release evaluates", t)
-		}
-		if err := checkCount("events", len(rng.GetEvents()), maxEvents); err != nil {
+		if err := checkRange(rng); err != nil {
 			return err
 		}
-		for _, e := range rng.GetEvents() {
-			if err := checkEvent(e); err != nil {
-				return err
-			}
+	}
+	return nil
+}
+
+// checkRange checks that this release can evaluate rng.
+func checkRange(rng *datapb.Range) error {
+	if t := rng.GetType(); t != datapb.RangeType_RANGE_TYPE_SEMVER && t != datapb.RangeType_RANGE_TYPE_ECOSYSTEM {
+		return fmt.Errorf("range type %d isn't one this release evaluates", t)
+	}
+	if err := checkCount("events", len(rng.GetEvents()), maxEvents); err != nil {
+		return err
+	}
+	for _, e := range rng.GetEvents() {
+		if err := checkEvent(e); err != nil {
+			return err
 		}
 	}
 	return nil
