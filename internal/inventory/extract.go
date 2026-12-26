@@ -58,7 +58,14 @@ type fileAPI struct {
 }
 
 func newFileAPI(path string, d fs.DirEntry) *fileAPI {
-	return &fileAPI{path: path, lowerPath: strings.ToLower(path), d: d}
+	return &fileAPI{path: path, lowerPath: toLower(path), d: d}
+}
+
+// toLower returns the lower-case form of a path as macOS compares names. The
+// long s ("ſ") is an s there, but strings.ToLower keeps it. macOS takes ligatures
+// such as "ﬁ" apart too, but no name that the scan looks for has one.
+func toLower(path string) string {
+	return strings.ReplaceAll(strings.ToLower(path), "ſ", "s")
 }
 
 func (a *fileAPI) Path() string { return a.path }

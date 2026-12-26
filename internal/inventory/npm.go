@@ -80,7 +80,7 @@ func (a anyCase) FileRequired(api filesystem.FileAPI) bool {
 func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
 	in := *input
 	dir, base := path.Split(input.Path)
-	in.Path = dir + strings.ToLower(base)
+	in.Path = dir + toLower(base)
 	return a.fileExtractor.Extract(ctx, &in)
 }
 

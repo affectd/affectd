@@ -71,6 +71,11 @@ func TestInventoryNpmFileNameCase(t *testing.T) {
 		{"pnpm", "PNPM-lock.yaml", "lockfileVersion: '9.0'\npackages:\n  evil@6.6.6: {}\n", evil, nil},
 		{"yarn", "Yarn.lock", "evil@^6.0.0:\n  version \"6.6.6\"\n", evil, nil},
 		{"bun", "Bun.lock", `{"lockfileVersion":1,"packages":{"evil":["evil@6.6.6"]}}`, evil, nil},
+		// macOS also takes the long s for an s, and the Kelvin sign for a k.
+		{"long s", "package-lock.j\u017fon", `{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"6.6.6"}}}`, evil, nil},
+		{"long s in npm-shrinkwrap", "npm-\u017fhrinkwrap.json", `{"lockfileVersion":3,"packages":{"node_modules/evil":{"version":"6.6.6"}}}`, evil, nil},
+		{"Kelvin sign", "yarn.loc\u212a", "evil@^6.0.0:\n  version \"6.6.6\"\n", evil, nil},
+		{"long s in node_modules", "node_module\u017f/evil/package.j\u017fon", `{"name":"evil","version":"6.6.6"}`, evil, nil},
 	})
 }
 
@@ -84,9 +89,11 @@ func TestInventoryNpmDependencyLockfile(t *testing.T) {
 		"Node_Modules/host/pnpm-lock.yaml":    "lockfileVersion: '9.0'\npackages:\n  other@6.6.6: {}\n",
 		"Node_Modules/host/yarn.lock":         "other@^6.0.0:\n  version \"6.6.6\"\n",
 		"Node_Modules/host/bun.lock":          `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
+		"node_module\u017f/host/package.json": `{"name":"host","version":"1.0.0"}`,
+		"node_module\u017f/host/bun.lock":     `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
 	})
 	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, []Package{{NPM, "host", "1.0.0", []string{"Node_Modules/host/package.json"}}})
+	assertPackages(t, res.Packages, []Package{{NPM, "host", "1.0.0", []string{"Node_Modules/host/package.json", "node_module\u017f/host/package.json"}}})
 	if len(res.Errors) != 0 {
 		t.Errorf("Errors = %v, want none", res.Errors)
 	}
