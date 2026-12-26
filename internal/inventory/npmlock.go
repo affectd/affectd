@@ -113,7 +113,7 @@ func readPackageLock(b []byte) ([]*extractor.Package, error) {
 	pkgs := make([]*extractor.Package, 0, len(installed))
 	for p := range installed {
 		names[p.name] = true
-		if !exactVersion.MatchString(p.version) {
+		if !exactNPMVersion.MatchString(p.version) {
 			p.version = "" // a range, a tag or an address, so npm chooses
 		}
 		pkgs = append(pkgs, &extractor.Package{Name: p.name, Version: p.version})
@@ -127,10 +127,10 @@ func readPackageLock(b []byte) ([]*extractor.Package, error) {
 	return pkgs, nil
 }
 
-// exactVersion matches a version that npm can't take for another one, as it takes
+// exactNPMVersion matches a version that npm can't take for another one, as it takes
 // "01.0.0" for "1.0.0", or for a tag, as it does if a number is over 2^53. The
 // limit of 15 digits is just below that.
-var exactVersion = regexp.MustCompile(`^[v= \t\r\n]*` + number + `\.` + number + `\.` + number +
+var exactNPMVersion = regexp.MustCompile(`^[v= \t\r\n]*` + number + `\.` + number + `\.` + number +
 	`(-` + prerelease + `(\.` + prerelease + `)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?[ \t\r\n]*$`)
 
 const (
