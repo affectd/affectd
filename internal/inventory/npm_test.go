@@ -383,9 +383,7 @@ func TestInventoryNpmLinkedShrinkwrap(t *testing.T) {
 	}
 	res := scanDir(t, dir)
 	assertPackages(t, res.Packages, []Package{{NPM, "evil", "6.6.6", []string{"package-lock.json"}}})
-	if len(res.Errors) != 1 || res.Errors[0].Path != "package-lock.json" || !errors.Is(res.Errors[0], ErrUnparsable) {
-		t.Errorf("Errors = %v, want one for package-lock.json", res.Errors)
-	}
+	assertOneError(t, res, "npm-shrinkwrap.json", ErrLinkNotFollowed)
 }
 
 // npm installs a package by the registry's data, whatever its package.json

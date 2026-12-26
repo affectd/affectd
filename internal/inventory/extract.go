@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path"
 	"strings"
 
 	"github.com/google/osv-scalibr/extractor"
@@ -35,9 +36,9 @@ type ecosystemExtractor struct {
 }
 
 // pathNamer is an extractor for files whose path names the installed package
-// they belong to.
+// they belong to. The version is empty if the path doesn't hold it.
 type pathNamer interface {
-	nameFromPath(path string) string
+	nameFromPath(path string) (name, version string)
 }
 
 // namedBy returns the package that path itself names, for a file that can't
@@ -47,7 +48,12 @@ func (ex ecosystemExtractor) namedBy(path string) []Package {
 	if !ok {
 		return nil
 	}
-	return []Package{{Ecosystem: ex.ecosystem, Name: namer.nameFromPath(path)}}
+	name, version := namer.nameFromPath(path)
+	name, version, _ = identity(&extractor.Package{Name: name, Version: version})
+	if name == "" {
+		return nil
+	}
+	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version}}
 }
 
 // fileAPI describes a walked file to an extractor's FileRequired. All the
@@ -62,11 +68,13 @@ func newFileAPI(path string, d fs.DirEntry) *fileAPI {
 }
 
 // toLower returns the lower-case form of a path as macOS compares names. The
-// long s ("ſ") is an s there, but strings.ToLower keeps it. macOS takes ligatures
-// such as "ﬁ" apart too, but no name that the scan looks for has one.
+// long s ("ſ") is an s there, and a ligature such as "ﬁ" is its letters, but
+// strings.ToLower keeps them.
 func toLower(path string) string {
-	return strings.ReplaceAll(strings.ToLower(path), "ſ", "s")
+	return plainLetters.Replace(strings.ToLower(path))
 }
+
+var plainLetters = strings.NewReplacer("ſ", "s", "ß", "ss", "ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
 
 func (a *fileAPI) Path() string { return a.path }
 
@@ -125,9 +133,8 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 	}
 	// A file counts as read only if it was read to its end, or not at all, as
 	// when an npm-shrinkwrap.json takes precedence over the package-lock.json
-	// beside it. A link that was refused may lead to the file that really
-	// counts.
-	if err == nil && (r.n > 0 && !r.eof || fsys.refusedLink) {
+	// beside it.
+	if err == nil && r.n > 0 && !r.eof {
 		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
 	pkgs := make([]Package, 0, len(found))
@@ -140,7 +147,7 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 			version = cleanVersion(version)
 		}
 		if name != "" {
-			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: name, Version: version})
+			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version})
 		}
 	}
 	return pkgs, err
@@ -197,12 +204,15 @@ type errReader struct {
 	err error
 	n   int64
 	eof bool
+	// marked is whether the file started with a byte order mark.
+	marked bool
 }
 
 func (e *errReader) Read(p []byte) (int, error) {
 	n, err := e.r.Read(p)
 	// Every extractor starts with a buffer that holds the whole mark.
 	if e.n == 0 && bytes.HasPrefix(p[:n], byteOrderMark) {
+		e.marked = true
 		e.n = int64(len(byteOrderMark))
 		n = copy(p, p[len(byteOrderMark):n])
 	}
@@ -227,10 +237,7 @@ type scanFS struct {
 	root    *safeio.Root
 	maxSize int64
 	opened  []*safeio.File
-	// refusedLink is set when a file wasn't opened because it is a link inside
-	// the root. The scan doesn't read files through links, so an extractor
-	// mustn't take it that this one is read elsewhere.
-	refusedLink bool
+	folders map[string]bool // those that walks has checked, and whether each is a link
 }
 
 func (s *scanFS) Open(name string) (fs.File, error) {
@@ -242,11 +249,50 @@ func (s *scanFS) Open(name string) (fs.File, error) {
 		return nil, err
 	}
 	s.opened = append(s.opened, f)
+	// The scan doesn't read files through links, so an extractor mustn't take
+	// it that this one is read elsewhere. The walk reports the link.
 	if link, err := s.root.IsSymlink(name); err != nil || link {
-		s.refusedLink = true
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	return f, nil
+}
+
+// These bound the disk checks and the time that walks spends on one crafted file.
+// Past either, a file that is included counts as one that the walk doesn't read.
+// Projects include files from a few folders.
+const (
+	maxIncludeFolders = 256
+	maxIncludeLen     = 1024
+)
+
+// walks reports whether the walk goes the way that name takes from the folder dir,
+// which it has reached: down and up real folders, but through no link. A folder
+// that doesn't exist hides nothing.
+func (s *scanFS) walks(dir, name string) bool {
+	if len(name) > maxIncludeLen {
+		return false
+	}
+	folders, _ := path.Split(name)
+	for folder := range strings.SplitSeq(folders, "/") {
+		dir = path.Join(dir, folder)
+		link, ok := s.folders[dir]
+		if !ok {
+			if len(s.folders) == maxIncludeFolders {
+				return false
+			}
+			var err error
+			link, err = s.root.IsSymlink(dir)
+			link = link || err != nil && !errors.Is(err, fs.ErrNotExist)
+			if s.folders == nil {
+				s.folders = map[string]bool{}
+			}
+			s.folders[dir] = link
+		}
+		if link {
+			return false
+		}
+	}
+	return true
 }
 
 func (*scanFS) ReadDir(name string) ([]fs.DirEntry, error) {

@@ -1,0 +1,13 @@
+lock-version = "1.0"
+created-by = "pip"
+
+[[packages]]
+name = "pluggy"
+version = "1.4.0"
+
+[[packages.wheels]]
+name = "pluggy-1.4.0-py3-none-any.whl"
+url = "https://files.pythonhosted.org/packages/pluggy-1.4.0-py3-none-any.whl"
+
+[packages.wheels.hashes]
+sha256 = "FAKE0000000000000000000000000000000000000000000000000000000013"
