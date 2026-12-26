@@ -1,6 +1,7 @@
 // Package inventory lists what is installed under a scan root: packages from
 // lockfiles and from installed package directories. It parses with
-// OSV-SCALIBR's extractors and reads every file through internal/safeio.
+// OSV-SCALIBR's extractors, except for yarn.lock and pnpm-lock.yaml, and reads
+// every file through internal/safeio.
 // Each new ecosystem is another set of extractors here, never a special case
 // in matching.
 //
@@ -68,7 +69,8 @@ func (e FileError) Unwrap() error { return e.Err }
 type Result struct {
 	// Packages are sorted by ecosystem, name and version, one per version.
 	Packages []Package
-	// Errors are the files that were skipped, in the order the walk met them.
+	// Errors are the files that weren't read or not fully, and the links that may
+	// hide packages, in the order the walk met them.
 	Errors []FileError
 }
 
@@ -82,28 +84,34 @@ var (
 	// ErrLinkNotFollowed means a link has a name that the scan looks for. Its
 	// target is scanned only if the walk finds it under such a name too.
 	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
-	// ErrPackagesRoot means the scan root is a node_modules folder, or a scope's
-	// folder in one.
-	ErrPackagesRoot = errors.New("scan root is a folder of installed packages; scan the project that it is in")
+	// ErrPackagesRoot means the scan root is a node_modules folder, a scope's
+	// folder in one, or the folder of a package in one.
+	ErrPackagesRoot = errors.New("scan root is an installed package or a folder of them; scan the project that it is in")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
 )
 
 // Scan walks root and returns every package its lockfiles and installed
-// package directories list. Files it can't read or parse are reported in
-// Result.Errors and skipped. It returns an error only if root is a folder of
-// installed packages or the walk itself fails, such as when ctx is done or root
-// can't be read.
+// package directories list. Files that it can't read whole and links that may
+// hide packages are reported in Result.Errors. It returns an error only if root
+// is an installed package or a folder of them, or the walk itself fails, such as
+// when ctx is done or root can't be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
-	// Installed packages are recognised by their path below the root, so none
-	// would be found.
+	// Installed packages are recognised by their path below the root, so these
+	// wouldn't be found.
 	dir, err := filepath.Abs(root.Name())
 	if err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
 	}
-	if holdsPackages(filepath.ToSlash(dir)) {
-		return nil, fmt.Errorf("inventory: scan %q: %w", dir, ErrPackagesRoot)
+	target, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		target = dir // Windows can open some folders that this can't resolve
+	}
+	for _, p := range []string{filepath.ToSlash(dir), filepath.ToSlash(target)} {
+		if _, ok := packageFolder(p); ok || holdsPackages(p) {
+			return nil, fmt.Errorf("inventory: scan %q: %w", dir, ErrPackagesRoot)
+		}
 	}
 	exs, err := npmExtractors()
 	if err != nil {
@@ -196,8 +204,10 @@ func (s *scanner) add(p Package, path string) {
 }
 
 func (s *scanner) result() *Result {
-	for folder, name := range s.npm.withoutManifest() {
-		s.add(Package{Ecosystem: NPM, Name: name}, folder)
+	for folder, used := range s.npm {
+		if name, _ := packageFolder(folder); used {
+			s.add(Package{Ecosystem: NPM, Name: name}, folder)
+		}
 	}
 	pkgs := make([]Package, 0, len(s.found))
 	for k, paths := range s.found {

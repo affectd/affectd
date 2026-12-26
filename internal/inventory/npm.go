@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"iter"
 	"path"
 	"strings"
 
@@ -58,7 +57,7 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 const (
 	// maxPackageLockSize holds roughly 1,000 packages as npm writes them.
 	maxPackageLockSize = 512 << 10
-	// maxPnpmLockSize holds over 10,000 packages.
+	// maxPnpmLockSize holds about 20,000 packages.
 	maxPnpmLockSize = 4 << 20
 	// maxYarnLockSize holds over 10,000 packages.
 	maxYarnLockSize = 4 << 20
@@ -219,18 +218,6 @@ func (f npmFolders) visit(p string, d fs.DirEntry) {
 func (f npmFolders) unreadable(p string) {
 	if _, ok := f[p]; ok {
 		f[p] = true
-	}
-}
-
-// withoutManifest returns the folders of installed packages that have no
-// package.json, and the packages' names.
-func (f npmFolders) withoutManifest() iter.Seq2[string, string] {
-	return func(yield func(folder, name string) bool) {
-		for folder, used := range f {
-			if name, _ := packageFolder(folder); used && !yield(folder, name) {
-				return
-			}
-		}
 	}
 }
 
