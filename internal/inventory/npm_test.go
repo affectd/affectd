@@ -310,18 +310,42 @@ func TestInventoryNpmLockfileBothLists(t *testing.T) {
 	})
 }
 
-// Every package a lockfile lists is reported, or an error says that one is
-// missing.
+// Every package a lockfile lists is reported, even if two versions of it come
+// from one address.
 func TestInventoryNpmLockfileComplete(t *testing.T) {
-	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{"package-lock.json": `{"packages":{
+	runNpmFileTests(t, []npmFileTest{{"one address", "package-lock.json", `{"packages":{
 		"node_modules/evil":{"version":"6.6.6","resolved":"https://github.com/u/r/e.tgz#x"},
-		"node_modules/a/node_modules/evil":{"version":"1.0.0","resolved":"https://github.com/u/r/e.tgz#x"}}}`})
-	res := scanDir(t, dir)
-	// Either of the two may be the one that is reported.
-	if len(res.Packages) != 1 || len(res.Errors) != 1 || !errors.Is(res.Errors[0], ErrIncomplete) {
-		t.Errorf("got %v and errors %v, want one version and one error", res.Packages, res.Errors)
-	}
+		"node_modules/a/node_modules/evil":{"version":"1.0.0","resolved":"https://github.com/u/r/e.tgz#x"}}}`,
+		[]Package{{Ecosystem: NPM, Name: "evil", Version: "1.0.0"}, {Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}, nil}})
+}
+
+// npm never writes a value of the wrong type, so the file is refused. Fields that
+// npm doesn't write in "dependencies" don't hide a package.
+func TestInventoryNpmLockfileTypes(t *testing.T) {
+	const lock = "package-lock.json"
+	entry := func(fields string) string { return `{"packages":{"node_modules/evil":{` + fields + `}}}` }
+	evil := []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}
+	runNpmFileTests(t, []npmFileTest{
+		{"null file", lock, `null`, nil, ErrUnparsable},
+		{"list file", lock, `[]`, nil, ErrUnparsable},
+		{"empty file", lock, ``, nil, ErrUnparsable},
+		{"packages is a list", lock, `{"packages":[{"name":"evil"}]}`, nil, ErrUnparsable},
+		{"packages is a string", lock, `{"packages":"evil"}`, nil, ErrUnparsable},
+		{"package is a string", lock, `{"packages":{"node_modules/evil":"6.6.6"}}`, nil, ErrUnparsable},
+		{"dependency is a string", lock, `{"dependencies":{"evil":"6.6.6"}}`, nil, ErrUnparsable},
+		{"nested dependency is a string", lock, `{"dependencies":{"a":{"version":"1.0.0","dependencies":{"evil":"6.6.6"}}}}`, nil, ErrUnparsable},
+		{"version is a number", lock, entry(`"version":6`), nil, ErrUnparsable},
+		{"name is a list", lock, entry(`"name":["evil"]`), nil, ErrUnparsable},
+		{"resolved is an object", lock, entry(`"resolved":{}`), nil, ErrUnparsable},
+		{"link is a string", lock, entry(`"version":"6.6.6","link":"false"`), nil, ErrUnparsable},
+		{"link is false", lock, entry(`"version":"6.6.6","link":false`), evil, nil},
+		{"null fields", lock, entry(`"name":null,"version":"6.6.6","resolved":null,"link":null,"dependencies":null`), evil, nil},
+		{"null packages", lock, `{"packages":null,"dependencies":{"evil":{"version":"6.6.6"}}}`, evil, nil},
+		{"linked dependency", lock, `{"dependencies":{"evil":{"version":"6.6.6","link":true}}}`, evil, nil},
+		{"alias under an empty name", lock, `{"dependencies":{"":{"version":"npm:evil@6.6.6"}}}`, evil, nil},
+		{"dependency from Git with a version", lock, `{"dependencies":{"evil":{"version":"1.0.0","resolved":"git+https://example.com/evil.git#0000"}}}`, nil, ErrUnparsable},
+		{"cut short", lock, `{"packages":{"node_modules/evil":{"version":"6.6.6"}}`, nil, ErrUnparsable},
+	})
 }
 
 // A lockfile's entries are limited by number, not only by the file's size.
@@ -333,21 +357,24 @@ func TestInventoryNpmLockfileEntries(t *testing.T) {
 		}
 		return strings.TrimSuffix(b.String(), ",")
 	}
-	for _, tt := range []struct{ name, path, before, entry, after string }{
-		{"v3", "package-lock.json", `{"packages":{`, `"a/%d":{},`, `}}`},
-		{"v3 null", "package-lock.json", `{"packages":{`, `"a/%d":null,`, `}}`},
-		{"v1", "package-lock.json", `{"dependencies":{`, `"a%d":{},`, `}}`},
-		{"bun", "bun.lock", `{"packages":{`, `"%[1]d":["a%[1]d@1"],`, `}}`},
+	for _, tt := range []struct {
+		name, path, before, entry, after string
+		most                             int
+	}{
+		{"v3", "package-lock.json", `{"packages":{`, `"a/%d":{},`, `}}`, maxLockEntries},
+		{"v3 null", "package-lock.json", `{"packages":{`, `"a/%d":null,`, `}}`, maxLockEntries},
+		{"v1", "package-lock.json", `{"dependencies":{`, `"a%d":{},`, `}}`, maxLockEntries},
+		{"bun", "bun.lock", `{"packages":{`, `"%[1]d":["a%[1]d@1"],`, `}}`, maxBunLockEntries},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			fakemachine.WriteFiles(t, dir, map[string]string{
-				"at/" + tt.path:   tt.before + entries(maxLockEntries, tt.entry) + tt.after,
-				"over/" + tt.path: tt.before + entries(maxLockEntries+1, tt.entry) + tt.after,
+				"at/" + tt.path:   tt.before + entries(tt.most, tt.entry) + tt.after,
+				"over/" + tt.path: tt.before + entries(tt.most+1, tt.entry) + tt.after,
 			})
 			res := scanDir(t, dir)
-			if len(res.Packages) != maxLockEntries {
-				t.Errorf("got %d packages, want the %d at the limit", len(res.Packages), maxLockEntries)
+			if len(res.Packages) != tt.most {
+				t.Errorf("got %d packages, want the %d at the limit", len(res.Packages), tt.most)
 			}
 			if len(res.Errors) != 1 || res.Errors[0].Path != "over/"+tt.path || !errors.Is(res.Errors[0], ErrUnparsable) {
 				t.Errorf("Errors = %v, want one for over/%s", res.Errors, tt.path)

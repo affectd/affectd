@@ -9,13 +9,19 @@ import (
 	"path"
 	"strings"
 
+	"github.com/google/osv-scalibr/extractor"
 	"github.com/google/osv-scalibr/extractor/filesystem"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
 )
 
-// maxLockEntries is how many packages a JSON lockfile may list. Real entries
-// are long enough that the size limits are reached first.
-const maxLockEntries = 3000
+// maxLockEntries is how many entries a package-lock.json, yarn.lock or
+// pnpm-lock.yaml may have. Each keeps a package in memory, and the size limits
+// alone would allow hundreds of thousands.
+const maxLockEntries = 20000
+
+// maxBunLockEntries is how many packages a bun.lock may list. SCALIBR takes
+// longer for each package the more there are.
+const maxBunLockEntries = 3000
 
 // maxLockNesting is how deep packages may be nested in each other. npm nests a
 // package only to keep a second version of it, so real lockfiles stay far below
@@ -24,83 +30,56 @@ const maxLockNesting = 100
 
 var (
 	// errLockfileForm means a lockfile isn't in the form its package manager
-	// writes, such as a key that npm or bun doesn't read, a path or an alias
-	// that they would write another way, packages nested deeper than
-	// maxLockNesting, or an unusual line break.
+	// writes, such as a key that npm or bun doesn't read, a value of the wrong
+	// type, a path or an alias that they would write another way, packages
+	// nested deeper than maxLockNesting, or an unusual line break.
 	errLockfileForm = errors.New("lockfile isn't in the form its package manager writes")
 	// errLockfileEntries means a lockfile lists more than maxLockEntries, or
-	// maxTextLockEntries for yarn.lock and pnpm-lock.yaml.
+	// maxBunLockEntries for bun.lock.
 	errLockfileEntries = errors.New("lockfile lists too many packages")
 )
 
-// strictLockfile gives a JSON lockfile to its extractor only if check accepts
-// it, and then checks that every package it lists was found.
-type strictLockfile struct {
-	fileExtractor
-	check lockfileCheck
-}
+// packageLockfile reads a package-lock.json or npm-shrinkwrap.json. SCALIBR's
+// extractor chooses the files but doesn't read them: it searches the file for the
+// line of each package, which takes over a second for 6,000 packages.
+type packageLockfile struct{ fileExtractor }
 
-// lockfileCheck checks a lockfile and returns the contents to pass on, and the
-// packages that must then be found, if the check can tell.
-type lockfileCheck func([]byte) (contents []byte, listed map[lockPackage]bool, err error)
+// Extract reads the form that npm writes, and refuses any other.
+func (packageLockfile) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	dir, base := path.Split(input.Path)
+	if base == "package-lock.json" {
+		// npm ignores this file if there is an npm-shrinkwrap.json beside it.
+		if f, err := input.FS.Open(dir + "npm-shrinkwrap.json"); err == nil {
+			return scalibrinv.Inventory{}, f.Close()
+		}
+	}
+	b, err := io.ReadAll(input.Reader)
+	if err != nil {
+		return scalibrinv.Inventory{}, err
+	}
+	pkgs, err := readPackageLock(b)
+	return scalibrinv.Inventory{Packages: pkgs}, err
+}
 
 // lockPackage is a package that a lockfile lists. If all it gives is a name and
 // the address to install from, the package's own version isn't known, and
-// version is the address or empty.
+// version is the address.
 type lockPackage struct {
 	name, version string
 	address       bool
 }
 
-func (s strictLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	r := &checkedReader{src: input.Reader, check: s.check}
-	in := *input
-	in.Reader = r
-	inv, err := s.fileExtractor.Extract(ctx, &in)
-	if err != nil {
-		return inv, err
-	}
-	for _, p := range inv.Packages {
-		delete(r.listed, lockPackage{name: p.Name, version: p.Version})
-		delete(r.listed, lockPackage{name: p.Name, address: true})
-	}
-	if len(r.listed) > 0 {
-		return inv, ErrIncomplete
-	}
-	return inv, nil
-}
-
-// checkedReader reads what check makes of src. It waits for the first Read,
-// because a package-lock.json isn't read when an npm-shrinkwrap.json takes
-// precedence, and then what it holds doesn't matter.
-type checkedReader struct {
-	src     io.Reader
-	check   lockfileCheck
-	checked io.Reader
-	listed  map[lockPackage]bool
-}
-
-func (c *checkedReader) Read(p []byte) (int, error) {
-	if c.checked == nil {
-		b, err := io.ReadAll(c.src)
-		if err != nil {
-			return 0, err
-		}
-		if b, c.listed, err = c.check(b); err != nil {
-			return 0, err
-		}
-		c.checked = bytes.NewReader(b)
-	}
-	return c.checked.Read(p)
-}
-
-// checkPackageLock checks a package-lock.json or npm-shrinkwrap.json.
-func checkPackageLock(b []byte) ([]byte, map[lockPackage]bool, error) {
-	c := newLockChecker(b)
-	c.listed, c.installs = map[lockPackage]bool{}, map[lockPackage]bool{}
+// readPackageLock returns the packages that npm 7 and later install from a
+// lockfile: those in "packages" or, without it, in "dependencies". npm 6 always
+// reads the second, so a package that is only there gives ErrIncomplete.
+func readPackageLock(b []byte) ([]*extractor.Package, error) {
+	c := newLockChecker(b, maxLockEntries)
+	c.packages, c.dependencies, c.installs = map[lockPackage]bool{}, map[lockPackage]bool{}, map[lockPackage]bool{}
+	hasPackages := false
 	err := c.object([]string{"lockfileVersion", "packages", "dependencies"}, func(key string) error {
 		switch key {
 		case "packages":
+			hasPackages = c.dec.PeekKind() != 'n'
 			return c.npmEntries(c.packagesEntry)
 		case "dependencies":
 			return c.npmEntries(c.dependenciesEntry)
@@ -109,61 +88,92 @@ func checkPackageLock(b []byte) ([]byte, map[lockPackage]bool, error) {
 		}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	listed := map[lockPackage]bool{}
-	for p := range c.listed {
-		switch {
-		case !p.address:
-			listed[p] = true
-		case !c.installs[p]:
-			listed[lockPackage{name: p.name, address: true}] = true
+	if err := c.end(); err != nil {
+		return nil, err
+	}
+	installed := c.dependencies
+	if hasPackages {
+		installed = c.packages
+	}
+	names := make(map[string]bool, len(installed))
+	pkgs := make([]*extractor.Package, 0, len(installed))
+	for p := range installed {
+		names[p.name] = true
+		pkgs = append(pkgs, &extractor.Package{Name: p.name, Version: p.version})
+	}
+	for p := range c.dependencies {
+		found := installed[p] || p.address && (c.installs[p] || names[p.name])
+		if !found {
+			return pkgs, ErrIncomplete
 		}
 	}
-	return b, listed, c.end()
+	return pkgs, nil
+}
+
+// bunLockfile gives a bun.lock to SCALIBR's extractor only if it is in the form
+// that bun writes.
+type bunLockfile struct{ fileExtractor }
+
+func (l bunLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
+	b, err := io.ReadAll(input.Reader)
+	if err != nil {
+		return scalibrinv.Inventory{}, err
+	}
+	if err := checkBunLock(b); err != nil {
+		return scalibrinv.Inventory{}, err
+	}
+	in := *input
+	in.Reader = bytes.NewReader(b)
+	return l.fileExtractor.Extract(ctx, &in)
 }
 
 // checkBunLock checks a bun.lock. bun leaves a comma after the last item of a
-// list, which JSON doesn't allow.
-func checkBunLock(b []byte) ([]byte, map[lockPackage]bool, error) {
+// list, which JSON doesn't allow, so it blanks those in b.
+func checkBunLock(b []byte) error {
 	blankTrailingCommas(b)
-	c := newLockChecker(b)
+	c := newLockChecker(b, maxBunLockEntries)
 	err := c.object([]string{"lockfileVersion", "packages"}, func(key string) error {
 		if key != "packages" {
 			return c.dec.SkipValue()
 		}
+		if c.dec.PeekKind() != '{' {
+			return c.dec.SkipValue() // the extractor decides whether that is allowed
+		}
 		return c.object(nil, func(string) error { return c.entry(c.dec.SkipValue) })
 	})
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	return b, nil, c.end()
+	return c.end()
 }
 
 // lockChecker walks a lockfile one token at a time. Its decoder refuses
 // repeated keys, invalid UTF-8 and anything that isn't JSON.
 type lockChecker struct {
-	dec     *jsontext.Decoder
-	entries int
-	// listed are the packages in a package-lock.json. installs are the folders
-	// that its "packages" installs into, by name, and the address of each. The
-	// package in one can have another name, which is the one that is listed.
-	listed, installs map[lockPackage]bool
+	dec                 *jsontext.Decoder
+	entries, maxEntries int
+	// packages and dependencies are what the two lists of a package-lock.json
+	// hold. installs are the folders that "packages" installs into, by name, and
+	// the address of each. The package in one can have another name, which is the
+	// one in packages.
+	packages, dependencies, installs map[lockPackage]bool
 }
 
-func newLockChecker(b []byte) *lockChecker {
-	return &lockChecker{dec: jsontext.NewDecoder(bytes.NewReader(b))}
+func newLockChecker(b []byte, maxEntries int) *lockChecker {
+	return &lockChecker{dec: jsontext.NewDecoder(bytes.NewReader(b)), maxEntries: maxEntries}
 }
 
-// object calls member at the value of each key of the next value, and refuses
-// any other spelling of a key in known. A value that isn't an object is skipped:
-// whether that is allowed is up to the extractor.
+// object calls member at the value of each key of the next value, which must be
+// an object, and refuses any other spelling of a key in known.
 func (c *lockChecker) object(known []string, member func(key string) error) error {
-	if c.dec.PeekKind() != '{' {
-		return c.dec.SkipValue()
-	}
-	if _, err := c.dec.ReadToken(); err != nil {
+	tok, err := c.dec.ReadToken()
+	if err != nil {
 		return err
+	}
+	if tok.Kind() != '{' {
+		return errLockfileForm
 	}
 	for c.dec.PeekKind() != '}' {
 		tok, err := c.dec.ReadToken()
@@ -180,23 +190,22 @@ func (c *lockChecker) object(known []string, member func(key string) error) erro
 			return err
 		}
 	}
-	_, err := c.dec.ReadToken()
+	_, err = c.dec.ReadToken()
 	return err
 }
 
-// npmEntries checks an object of packages, reading each with read. A version 1
-// lockfile nests such an object in each package that has dependencies of its
-// own; in later versions that object holds version ranges, which are strings and
-// aren't packages.
+// npmEntries checks an object of packages, or null, reading each with read. A
+// version 1 lockfile nests such an object in each package that has dependencies
+// of its own.
 func (c *lockChecker) npmEntries(read func(key string) error) error {
 	// Each package is two objects: itself and its dependencies.
 	if c.dec.StackDepth()/2 > maxLockNesting {
 		return errLockfileForm
 	}
+	if c.dec.PeekKind() == 'n' {
+		return c.dec.SkipValue()
+	}
 	return c.object(nil, func(key string) error {
-		if c.dec.PeekKind() == '"' {
-			return c.dec.SkipValue()
-		}
 		// npm resolves the key as a path, and "" is the project itself.
 		if key != "" && (path.Clean(key) != key || strings.Contains(key, `\`)) {
 			return errLockfileForm
@@ -206,9 +215,10 @@ func (c *lockChecker) npmEntries(read func(key string) error) error {
 }
 
 // packagesEntry reads the entry of "packages" for the folder key, and adds it to
-// c.installs and, unless it is a link, to c.listed.
+// c.installs and, unless it is a link, to c.packages. Its own "dependencies" are
+// version ranges, not packages.
 func (c *lockChecker) packagesEntry(key string) error {
-	p, resolved, link, err := c.npmEntry()
+	p, resolved, link, err := c.npmEntry(c.dec.SkipValue)
 	if err != nil || key == "" {
 		return err
 	}
@@ -226,58 +236,84 @@ func (c *lockChecker) packagesEntry(key string) error {
 	if p.name == "" {
 		p.name = name
 	}
-	c.listed[p] = true
+	c.packages[p] = true
 	return nil
 }
 
 // dependenciesEntry reads the entry of "dependencies" for the name key, and adds
-// it to c.listed.
+// it and the packages nested in it to c.dependencies.
 func (c *lockChecker) dependenciesEntry(key string) error {
-	p, _, link, err := c.npmEntry()
-	if err != nil || key == "" || link {
+	p, resolved, _, err := c.npmEntry(func() error { return c.npmEntries(c.dependenciesEntry) })
+	if err != nil {
 		return err
+	}
+	if strings.HasPrefix(resolved, "git") {
+		return errLockfileForm // npm writes a Git address as the version
 	}
 	if p, err = dependency(key, p.version); err != nil {
 		return err
 	}
-	c.listed[p] = true
+	if p.name != "" {
+		c.dependencies[p] = true
+	}
 	return nil
 }
 
-// npmEntry checks one package and returns what it says it is, where it comes
-// from, and whether it is a link to a folder. Only the fields that say what a
-// package is matter. The packages nested in it are added to c.listed.
-func (c *lockChecker) npmEntry() (p lockPackage, resolved string, link bool, err error) {
+// npmEntry checks one package, or null, and returns what it says it is, where it
+// comes from, and whether it is a link to a folder. Only the fields that say what
+// a package is matter. It calls dependencies at the value of that field.
+func (c *lockChecker) npmEntry(dependencies func() error) (p lockPackage, resolved string, link bool, err error) {
+	if c.dec.PeekKind() == 'n' {
+		return p, "", false, c.dec.SkipValue()
+	}
 	err = c.object([]string{"name", "version", "resolved", "link", "dependencies"}, func(key string) error {
-		if key == "dependencies" {
-			return c.npmEntries(c.dependenciesEntry)
-		}
-		if key != "name" && key != "version" && key != "resolved" && key != "link" {
-			return c.dec.SkipValue()
-		}
-		if kind := c.dec.PeekKind(); kind == '{' || kind == '[' {
-			return errLockfileForm
-		}
-		tok, err := c.dec.ReadToken()
-		if err != nil || tok.Kind() == 'n' {
-			return err // null is the same as nothing
-		}
 		switch key {
 		case "name":
-			p.name = tok.String()
+			return c.text(&p.name)
 		case "version":
-			p.version = tok.String()
+			return c.text(&p.version)
 		case "resolved":
-			resolved = tok.String()
+			if err := c.text(&resolved); err != nil {
+				return err
+			}
 			if isAlias(resolved) {
 				return errLockfileForm // npm installs it, but writes an address
 			}
+			return nil
 		case "link":
+			tok, err := c.dec.ReadToken()
+			if err != nil {
+				return err
+			}
 			link = tok.Kind() == 't'
+			if !link && tok.Kind() != 'f' && tok.Kind() != 'n' {
+				return errLockfileForm
+			}
+			return nil
+		case "dependencies":
+			return dependencies()
+		default:
+			return c.dec.SkipValue()
 		}
-		return nil
 	})
 	return p, resolved, link, err
+}
+
+// text reads a string into s. It leaves s as it is for null, which is the same as
+// nothing, and refuses any other value.
+func (c *lockChecker) text(s *string) error {
+	tok, err := c.dec.ReadToken()
+	if err != nil {
+		return err
+	}
+	switch tok.Kind() {
+	case '"':
+		*s = tok.String()
+	case 'n':
+	default:
+		return errLockfileForm
+	}
+	return nil
 }
 
 // dependency returns the package that an entry of "dependencies" installs: the
@@ -320,7 +356,7 @@ func nameFromFolder(p string) string {
 
 // entry counts a package and calls read for its value.
 func (c *lockChecker) entry(read func() error) error {
-	if c.entries++; c.entries > maxLockEntries {
+	if c.entries++; c.entries > c.maxEntries {
 		return errLockfileEntries
 	}
 	return read()

@@ -149,7 +149,7 @@ func TestInventoryPnpmEntries(t *testing.T) {
 		}
 		return b.String()
 	}
-	const most = maxTextLockEntries
+	const most = maxLockEntries
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
 		"at/" + pnpmFile:        pnpmV9 + entries("a", most) + "snapshots:\n" + entries("a", most),

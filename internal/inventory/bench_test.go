@@ -53,22 +53,24 @@ func BenchmarkInventoryNpm(b *testing.B) {
 	}
 }
 
-// BenchmarkInventoryTextLock reads a yarn.lock and a pnpm-lock.yaml with many
-// packages, each a few MiB long.
-func BenchmarkInventoryTextLock(b *testing.B) {
+// BenchmarkInventoryLock reads a yarn.lock, a pnpm-lock.yaml and a
+// package-lock.json with many packages, each a few MiB long.
+func BenchmarkInventoryLock(b *testing.B) {
 	const (
 		n         = 10000
 		integrity = "sha512-FAKE-integrity-000000000000000000000000000000000000000000000000000000000000000000=="
 	)
-	var yarn, packages, snapshots strings.Builder
+	var yarn, packages, snapshots, npm strings.Builder
 	for i := range n {
 		fmt.Fprintf(&yarn, "\"@scope/pkg-%d@^1.0.0\", \"@scope/pkg-%d@^1.2.0\":\n  version \"1.2.3\"\n  resolved \"https://registry.yarnpkg.com/@scope/pkg-%d/-/pkg-%d-1.2.3.tgz#0000\"\n  integrity %s\n  dependencies:\n    other \"^1.0.0\"\n\n", i, i, i, i, integrity)
 		fmt.Fprintf(&packages, "  '@scope/pkg-%d@1.2.3':\n    resolution: {integrity: %s}\n    engines: {node: '>=18'}\n\n", i, integrity)
+		fmt.Fprintf(&npm, `,"node_modules/@scope/pkg-%d":{"version":"1.2.3","resolved":"https://registry.npmjs.org/@scope/pkg-%d/-/pkg-%d-1.2.3.tgz","integrity":%q,"dependencies":{"other":"^1.0.0"}}`, i, i, i, integrity)
 		fmt.Fprintf(&snapshots, "  '@scope/pkg-%d@1.2.3':\n    dependencies:\n      other: 1.0.0\n\n", i)
 	}
 	for name, content := range map[string]string{
-		"yarn.lock":      yarn.String(),
-		"pnpm-lock.yaml": "lockfileVersion: '9.0'\n\npackages:\n\n" + packages.String() + "snapshots:\n\n" + snapshots.String(),
+		"yarn.lock":         yarn.String(),
+		"package-lock.json": `{"lockfileVersion":3,"packages":{"":{"name":"bench"}` + npm.String() + "}}",
+		"pnpm-lock.yaml":    "lockfileVersion: '9.0'\n\npackages:\n\n" + packages.String() + "snapshots:\n\n" + snapshots.String(),
 	} {
 		b.Run(name, func(b *testing.B) {
 			dir := b.TempDir()

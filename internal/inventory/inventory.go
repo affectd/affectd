@@ -1,7 +1,7 @@
 // Package inventory lists what is installed under a scan root: packages from
-// lockfiles and from installed package directories. It parses with
-// OSV-SCALIBR's extractors, except for yarn.lock and pnpm-lock.yaml, and reads
-// every file through internal/safeio.
+// lockfiles and from installed package directories. OSV-SCALIBR's extractors
+// choose the lockfiles, but of npm's only bun.lock is also parsed by one
+// (docs/decisions/0016). Every file is read through internal/safeio.
 // Each new ecosystem is another set of extractors here, never a special case
 // in matching.
 //

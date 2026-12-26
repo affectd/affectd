@@ -138,12 +138,12 @@ func TestInventoryYarnEntries(t *testing.T) {
 			}
 			dir := t.TempDir()
 			fakemachine.WriteFiles(t, dir, map[string]string{
-				"at/yarn.lock":   file(maxTextLockEntries - 1),
-				"over/yarn.lock": file(maxTextLockEntries + 1),
+				"at/yarn.lock":   file(maxLockEntries - 1),
+				"over/yarn.lock": file(maxLockEntries + 1),
 			})
 			res := scanDir(t, dir)
-			if len(res.Packages) != maxTextLockEntries-1 {
-				t.Errorf("got %d packages, want the %d within the limit", len(res.Packages), maxTextLockEntries-1)
+			if len(res.Packages) != maxLockEntries-1 {
+				t.Errorf("got %d packages, want the %d within the limit", len(res.Packages), maxLockEntries-1)
 			}
 			if len(res.Errors) != 1 || res.Errors[0].Path != "over/yarn.lock" || !errors.Is(res.Errors[0], ErrUnparsable) {
 				t.Errorf("Errors = %v, want one for over/yarn.lock", res.Errors)
