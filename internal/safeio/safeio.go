@@ -129,10 +129,9 @@ func (r *Root) IsSymlink(name string) (bool, error) {
 }
 
 // LinkTarget returns where the symlink name leads, relative to the root. The
-// target may not exist, and may be another link. LinkTarget returns an error if
-// following the link would leave the root, and [ErrLinkTarget] for an absolute
-// target and one with ".." after a folder's name, because that folder can be a
-// link that leads elsewhere.
+// target may not exist, and may be another link. LinkTarget returns
+// [ErrLinkTarget] for a target outside the root, an absolute one, the link
+// itself, and one that goes through another link, which can lead elsewhere.
 func (r *Root) LinkTarget(name string) (string, error) {
 	target, err := r.root.Readlink(name)
 	if err != nil {
@@ -141,12 +140,26 @@ func (r *Root) LinkTarget(name string) (string, error) {
 	absolute := filepath.VolumeName(target) != "" || strings.HasPrefix(filepath.ToSlash(target), "/")
 	target = strings.TrimSuffix(filepath.ToSlash(target), "/")
 	resolved := path.Join(path.Dir(name), target)
-	if absolute || path.Clean(target) != target || !fs.ValidPath(resolved) {
+	if absolute || path.Clean(target) != target || !fs.ValidPath(resolved) || resolved == name {
 		return "", pathError("readlink", name, ErrLinkTarget)
 	}
-	// A folder on the way can be a link too.
-	if _, err := r.root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", pathError("readlink", name, err)
+	// Checking each folder on the way never follows a link. On Windows, os.Root
+	// panics on some that lead to a folder they are in.
+	for i, c := range resolved {
+		if c != '/' {
+			continue
+		}
+		info, err := r.root.Lstat(resolved[:i])
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", pathError("readlink", name, err)
+		}
+		// Go calls a Windows junction irregular, not a symlink.
+		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+			return "", pathError("readlink", name, ErrLinkTarget)
+		}
 	}
 	return resolved, nil
 }

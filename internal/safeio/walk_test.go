@@ -130,6 +130,7 @@ func TestSafeIOLinkTarget(t *testing.T) {
 	outside := t.TempDir()
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "a", "b", "file"), "")
+	symlink(t, "..", filepath.Join(dir, "a", "b", "back"))
 	r := openRoot(t, dir)
 	for _, tt := range []struct {
 		name, target, want string
@@ -146,6 +147,10 @@ func TestSafeIOLinkTarget(t *testing.T) {
 		{"exit", outside, "", true},
 		{"a/beyond", "../exit/x", "", true},
 		{"a/loop", "loop", "", true},
+		// Go's os.Root crashes on Windows when it follows these.
+		{"a/dot", ".", "a", false},
+		{"a/to-dot", "dot", "a/dot", false},
+		{"a/through", "b/back/b", "", true},
 	} {
 		symlink(t, filepath.FromSlash(tt.target), filepath.Join(dir, filepath.FromSlash(tt.name)))
 		got, err := r.LinkTarget(tt.name)
