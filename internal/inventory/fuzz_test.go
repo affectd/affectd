@@ -45,7 +45,7 @@ func FuzzExtractNpm(f *testing.F) {
 	}
 	allowed := map[string]bool{}
 	for _, ex := range exs {
-		for _, sentinel := range []error{ErrUnparsable, ErrExtractorPanic} {
+		for _, sentinel := range []error{ErrUnparsable, ErrIncomplete, ErrExtractorPanic} {
 			allowed[ex.Name()+": "+sentinel.Error()] = true
 		}
 	}

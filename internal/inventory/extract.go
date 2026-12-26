@@ -156,9 +156,9 @@ func identity(p *extractor.Package) (name, version string, ok bool) {
 }
 
 // runExtract calls ex.Extract, turning a panic into ErrExtractorPanic and any
-// error into ErrUnparsable, which comes with whatever packages the extractor
-// returned. The extractor's own message is dropped, so that no error quotes the
-// file.
+// error but ErrIncomplete into ErrUnparsable. Either comes with whatever
+// packages the extractor returned. The extractor's own message is dropped, so
+// that no error quotes the file.
 func runExtract(ctx context.Context, ex fileExtractor, input *filesystem.ScanInput) (pkgs []*extractor.Package, err error) {
 	defer func() {
 		if recover() != nil {
@@ -166,10 +166,13 @@ func runExtract(ctx context.Context, ex fileExtractor, input *filesystem.ScanInp
 		}
 	}()
 	inv, err := ex.Extract(ctx, input)
-	if err != nil {
-		return inv.Packages, fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
+	switch {
+	case errors.Is(err, ErrIncomplete):
+		err = fmt.Errorf("%s: %w", ex.Name(), ErrIncomplete)
+	case err != nil:
+		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
-	return inv.Packages, nil
+	return inv.Packages, err
 }
 
 // byteOrderMark is the UTF-8 byte order mark. Package managers ignore one at the

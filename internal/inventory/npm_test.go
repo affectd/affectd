@@ -106,9 +106,9 @@ func TestInventoryPnpmLockfileComplete(t *testing.T) {
 		{"no packages", lock, "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n", nil, nil},
 		{"empty packages", lock, "lockfileVersion: '9.0'\npackages: {}\n", nil, nil},
 		{"comment", lock, "# made by pnpm\n" + v9 + "  # a comment\n" + tail, ok, nil},
-		{"local folder", lock, v9 + "\n  local@file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n" + tail, ok, ErrUnparsable},
-		{"local tarball", lock, v9 + "\n  '@scope/local@file:local.tgz':\n    resolution: {integrity: sha512-FAKE-integrity-0000, tarball: file:local.tgz}\n    version: 1.0.0\n" + tail, ok, ErrUnparsable},
-		{"v6 local folder", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  /ok@1.0.0:\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n", ok, ErrUnparsable},
+		{"local folder", lock, v9 + "\n  local@file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n" + tail, ok, ErrIncomplete},
+		{"local tarball", lock, v9 + "\n  '@scope/local@file:local.tgz':\n    resolution: {integrity: sha512-FAKE-integrity-0000, tarball: file:local.tgz}\n    version: 1.0.0\n" + tail, ok, ErrIncomplete},
+		{"v6 local folder", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  /ok@1.0.0:\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n", ok, ErrIncomplete},
 		{"v6 local folder with a version", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n    version: 1.0.0\n",
 			[]Package{{Ecosystem: NPM, Name: "local", Version: "1.0.0"}}, nil},
 		{"v6 peers", lock, "lockfileVersion: '6.0'\n\npackages:\n\n" +
@@ -116,7 +116,7 @@ func TestInventoryPnpmLockfileComplete(t *testing.T) {
 			"  /ok@1.0.0(@types/react@19.3.4)(react-dom@18.2.0(react@18.2.0)):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n" +
 			"  /@scope/ok@2.0.0(@types/react@19.3.4):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n",
 			[]Package{{Ecosystem: NPM, Name: "@scope/ok", Version: "2.0.0"}, {Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, nil},
-		{"not as pnpm writes it", lock, "lockfileVersion: '9.0'\npackages: {ok@1.0.0: {}, local@file:local: {}}\n", ok, ErrUnparsable},
+		{"not as pnpm writes it", lock, "lockfileVersion: '9.0'\npackages: {ok@1.0.0: {}, local@file:local: {}}\n", ok, ErrIncomplete},
 	})
 }
 
@@ -180,7 +180,7 @@ func TestInventoryNpmTextLimits(t *testing.T) {
 func TestInventoryYarnWithoutVersion(t *testing.T) {
 	runNpmFileTests(t, []npmFileTest{
 		{"two spaces", "yarn.lock", "evil@^6.0.0:\n  version  \"6.6.6\"\n\nok@^1.0.0:\n  version \"1.0.0\"\n",
-			[]Package{{Ecosystem: NPM, Name: "evil"}, {Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrUnparsable},
+			[]Package{{Ecosystem: NPM, Name: "evil"}, {Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrIncomplete},
 	})
 }
 
@@ -270,7 +270,7 @@ func TestInventoryNpmLockfileComplete(t *testing.T) {
 		"node_modules/a/node_modules/evil":{"version":"1.0.0","resolved":"https://github.com/u/r/e.tgz#x"}}}`})
 	res := scanDir(t, dir)
 	// Either of the two may be the one that is reported.
-	if len(res.Packages) != 1 || len(res.Errors) != 1 || !errors.Is(res.Errors[0], ErrUnparsable) {
+	if len(res.Packages) != 1 || len(res.Errors) != 1 || !errors.Is(res.Errors[0], ErrIncomplete) {
 		t.Errorf("got %v and errors %v, want one version and one error", res.Packages, res.Errors)
 	}
 }

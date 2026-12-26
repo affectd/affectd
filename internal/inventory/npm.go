@@ -100,7 +100,7 @@ func (p pnpmLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) 
 	in.Reader = bytes.NewReader(b)
 	inv, err := p.fileExtractor.Extract(ctx, &in)
 	if err == nil && len(inv.Packages) != listed {
-		err = errLockfileIncomplete
+		err = ErrIncomplete
 	}
 	return inv, err
 }
@@ -157,10 +157,6 @@ var errAliasChain = errors.New("yarn.lock has a chain of aliases")
 // go through at most one.
 const maxAliases = 3
 
-// errYarnIncomplete means a yarn.lock wasn't read to its end, or an entry has
-// no version. yarn always writes one.
-var errYarnIncomplete = errors.New("yarn.lock was only partly read")
-
 // yarnLockfile reads a yarn.lock with two checks: that no name goes through a
 // chain of aliases, and that every entry was read whole.
 type yarnLockfile struct{ fileExtractor }
@@ -186,7 +182,7 @@ func (y yarnLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) 
 	}
 	unknown := func(p *extractor.Package) bool { return p.Version == "" }
 	if !r.eof || slices.ContainsFunc(inv.Packages, unknown) {
-		return inv, errYarnIncomplete
+		return inv, ErrIncomplete
 	}
 	return inv, nil
 }

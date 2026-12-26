@@ -197,7 +197,7 @@ func TestInventoryStoppedEarly(t *testing.T) {
 	res := scanDir(t, dir)
 
 	assertPackages(t, res.Packages, []Package{{NPM, "ok", "1.0.0", []string{"yarn.lock"}}})
-	if len(res.Errors) != 1 || res.Errors[0].Path != "yarn.lock" || !errors.Is(res.Errors[0], ErrUnparsable) {
-		t.Errorf("Errors = %v, want yarn.lock reported as unparsable", res.Errors)
+	if len(res.Errors) != 1 || res.Errors[0].Path != "yarn.lock" || !errors.Is(res.Errors[0], ErrIncomplete) {
+		t.Errorf("Errors = %v, want yarn.lock reported as incomplete", res.Errors)
 	}
 }

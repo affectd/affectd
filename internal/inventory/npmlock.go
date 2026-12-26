@@ -29,9 +29,6 @@ var (
 	errLockfileForm = errors.New("lockfile isn't in the form its package manager writes")
 	// errLockfileEntries means a lockfile lists more than maxLockEntries.
 	errLockfileEntries = errors.New("lockfile lists too many packages")
-	// errLockfileIncomplete means a package that the lockfile lists isn't
-	// among those found.
-	errLockfileIncomplete = errors.New("lockfile lists a package that wasn't found")
 )
 
 // strictLockfile gives a JSON lockfile to its extractor only if check accepts
@@ -59,7 +56,7 @@ func (s strictLockfile) Extract(ctx context.Context, input *filesystem.ScanInput
 		delete(r.listed, lockPackage{p.Name, p.Version})
 	}
 	if len(r.listed) > 0 {
-		return inv, errLockfileIncomplete
+		return inv, ErrIncomplete
 	}
 	return inv, nil
 }
