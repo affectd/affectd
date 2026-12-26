@@ -384,6 +384,7 @@ func FuzzMCPSecret(f *testing.F) {
 		{"", ""}, {"Bearer ", ""}, {"--api-key=", ""}, {"--token ", " -y"}, {"-e KEY=", " image"},
 		{"postgres://user:", "@db.example.com/x"}, {"@", "@"}, {"/", "/"}, {"?key=", "#"}, {"\"", "\\"},
 		{"Program Files/", ""}, {"Application Support/", ""}, {"${A:-", ""}, {"\u00a0", "\u200b"}, {"\n", "\n"}, {"*/", "//"},
+		{"server@1.0.0-", ""}, {"server:", ""}, {"1.0.0-", ""}, {"server==1.0,", ""},
 	} {
 		f.Add(around[0], around[1])
 	}
@@ -409,6 +410,11 @@ func FuzzMCPSecret(f *testing.F) {
 			"command is a list": map[string]any{
 				"command": []string{"npx", value},
 			},
+		}
+		// A launcher's package is recorded, and the secret can be in its place.
+		for program, start := range map[string][]string{"npx": {"-y"}, "uvx": {"--from"}, "docker": {"run", "--rm"}, "cmd": {"/c", "npx"}} {
+			servers[program] = map[string]any{"command": program, "args": append(slices.Clone(start), value, "run")}
+			servers[program+" with a version"] = map[string]any{"command": program, "args": append(slices.Clone(start), "server@"+value, "run")}
 		}
 		// These end the user name and password, or the default value, so what
 		// follows isn't in the same place any more.

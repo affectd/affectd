@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +22,9 @@ import (
 
 var mcpFixture = filepath.Join("..", "..", "testdata", "fixtures", "mcp-configs")
 
+// unknownNPM is the package of an npx whose arguments don't say what it runs.
+var unknownNPM = MCPPackage{Ecosystem: NPM}
+
 // mcpFixtureServers is every server in testdata/fixtures/mcp-configs/, a fake
 // home directory. The fixture's .vscode/mcp.json isn't here: it belongs to
 // VS Code, whose servers aren't read.
@@ -29,25 +33,29 @@ var mcpFixtureServers = []MCPServer{
 	{Name: "browser", Command: "node", Source: ".cursor/mcp.json"},
 	// One name in two projects is two servers.
 	{Name: "database", Command: "/opt/fake-tools/bin/db-server", Source: ".claude.json", Project: "/home/fake-user/projects/api"},
-	{Name: "database", Command: "uvx", Source: ".claude.json", Project: "/home/fake-user/projects/shop"},
-	{Name: "disabled-one", Command: "docker", Source: ".codeium/windsurf/mcp_config.json"},
+	{Name: "database", Command: "uvx", Package: MCPPackage{Ecosystem: PyPI, Name: "fake-db-server"}, Source: ".claude.json", Project: "/home/fake-user/projects/shop"},
+	{Name: "disabled-one", Command: "docker", Package: MCPPackage{Ecosystem: Docker, Name: "fake-image"}, Source: ".codeium/windsurf/mcp_config.json"},
 	{Name: "docs", URL: "http://localhost:3000", Source: "projects/shop/.cursor/mcp.json"},
 	{Name: "files", Command: "/opt/fake-tools/bin/files-server", Source: ".config/Claude/claude_desktop_config.json"},
-	{Name: "files", Command: `C:\Program Files\nodejs\npx.cmd`, Source: "AppData/Roaming/Claude/claude_desktop_config.json"},
+	{Name: "files", Command: `C:\Program Files\nodejs\npx.cmd`, Package: MCPPackage{Ecosystem: NPM, Name: "fake-files-server"}, Source: "AppData/Roaming/Claude/claude_desktop_config.json"},
 	{Name: "github", URL: "https://mcp.example.com", Source: ".claude.json"},
 	{Name: "notes", URL: "https://notes.example.com", Source: ".config/devin/mcp_config.json"},
+	// It has an option that isn't known, so its package isn't either.
+	{Name: "old-name", Command: "npx", Package: unknownNPM, Source: ".claude/.config.json"},
 	{Name: "one-line", Command: "API_KEY…", Source: "projects/shop/.mcp.json"},
 	// The start of these two is a variable or, if that isn't set, its default.
 	{Name: "payments", URL: "${PAYMENTS_URL}", Source: "projects/shop/.mcp.json"},
 	{Name: "payments", URL: "https://payments.example.com", Source: "projects/shop/.mcp.json"},
 	// A plugin may leave out the "mcpServers" around its servers.
 	{Name: "plugin-db", Command: "${CLAUDE_PLUGIN_ROOT}/servers/db-server", Source: ".claude/plugins/cache/fake-market/fake-plugin/1.0.0/.mcp.json"},
+	{Name: "plugin-search", Command: "npx", Package: MCPPackage{Ecosystem: NPM, Name: "@fake-scope/search-server", Version: "1.2.3"}, Source: ".cursor/plugins/cache/fake-market/fake-plugin/0123456789abcdef0123456789abcdef01234567/mcp.json"},
 	{Name: "scripts", Command: "${CLAUDE_PROJECT_DIR}/tools/mcp.sh", Source: "projects/shop/.mcp.json"},
 	{Name: "scripts", Command: "./tools/mcp.sh", Source: "projects/shop/.mcp.json"},
 	{Name: "search", URL: "https://search.example.com", Source: ".codeium/windsurf/mcp_config.json"},
-	{Name: "tickets", Command: "npx", Source: ".claude.json"},
+	{Name: "tickets", Command: "npx", Package: MCPPackage{Ecosystem: NPM, Name: "fake-tickets-server"}, Source: ".claude.json"},
 	{Name: "tools", Command: "python", Source: "projects/shop/.devin/mcp_config.json"},
 	{Name: "tools", Command: "python", Source: "projects/shop/.devin/mcp_config.local.json"},
+	{Name: "windows-files", Command: "cmd", Package: MCPPackage{Ecosystem: NPM, Name: "fake-files-server", Version: "2.0.0"}, Source: "AppData/Local/Claude-3p/claude_desktop_config.json"},
 	{Name: "zap", URL: "https://hooks.example.com:8443", Source: ".cursor/mcp.json"},
 }
 
@@ -91,10 +99,17 @@ func TestInventoryMCPPlaces(t *testing.T) {
 		"a/b/.mcp.json",
 		"home/me/.claude.json",
 		".claude/.claude.json", // where CLAUDE_CONFIG_DIR can put it
+		".claude/.config.json", // an older name, which is used first
 		"Library/Application Support/Claude/claude_desktop_config.json",
 		"AppData/Roaming/Claude/claude_desktop_config.json",
 		".config/Claude/claude_desktop_config.json",
+		"Library/Application Support/Claude-3p/claude_desktop_config.json",
+		"AppData/Local/Claude-3p/claude_desktop_config.json",
+		".config/Claude-3p/claude_desktop_config.json",
 		".cursor/mcp.json",
+		".cursor/plugins/local/my-plugin/mcp.json",
+		".cursor/plugins/local/my-plugin/.mcp.json",
+		".cursor/plugins/cache/market/plugin/0123abc/mcp.json",
 		"a/.cursor/mcp.json",
 		".codeium/mcp_config.json",
 		".codeium/windsurf/mcp_config.json",
@@ -114,6 +129,8 @@ func TestInventoryMCPPlaces(t *testing.T) {
 		"cased/.MCP.json",
 		"cased/a/.mcp.JSON",
 		"cased/.Cursor/Mcp.json",
+		"cased/.claude/.con\ufb01g.json",
+		"cased/.Cursor/Plugins/Local/x/MCP.json",
 		"cased/.codeium/mcp_con\ufb01g.json", // macOS takes the ligature "\ufb01" for "fi"
 	}
 	dir := t.TempDir()
@@ -121,7 +138,7 @@ func TestInventoryMCPPlaces(t *testing.T) {
 	var want []MCPServer
 	for _, name := range read {
 		files[name] = config
-		want = append(want, MCPServer{Name: "s", Command: "npx", Source: name})
+		want = append(want, MCPServer{Name: "s", Command: "npx", Package: unknownNPM, Source: name})
 	}
 	slices.SortFunc(want, func(a, b MCPServer) int { return strings.Compare(a.Source, b.Source) })
 	for _, name := range []string{
@@ -130,6 +147,13 @@ func TestInventoryMCPPlaces(t *testing.T) {
 		".vscode/mcp.json",
 		"cursor/mcp.json",
 		".cursor/a/mcp.json",
+		".cursor/plugins/mcp.json",
+		".cursor/plugins/local/mcp.json",
+		".cursor/plugins/local/a/b/mcp.json",
+		".cursor/plugins/cache/market/plugin/mcp.json",
+		"plugins/local/a/mcp.json",
+		".config.json",
+		"claude/.config.json",
 		".cursor/mcp.json.bak",
 		"x.mcp.json",
 		"claude_desktop_config.json",
@@ -155,7 +179,7 @@ func TestInventoryMCPPlaces(t *testing.T) {
 // server it would start is never missed. One bad entry doesn't hide the rest.
 func TestInventoryMCPConfig(t *testing.T) {
 	const file = ".cursor/mcp.json"
-	good := MCPServer{Name: "good", Command: "npx", Source: file}
+	good := MCPServer{Name: "good", Command: "npx", Package: unknownNPM, Source: file}
 	bad := MCPServer{Name: "bad", Source: file}
 	tests := []struct {
 		name    string
@@ -178,7 +202,7 @@ func TestInventoryMCPConfig(t *testing.T) {
 		{"entry is empty", `{"mcpServers":{"bad":{},"good":{"command":"npx"}}}`, []MCPServer{bad, good}, ErrIncomplete},
 		{"command not a string", `{"mcpServers":{"bad":{"command":["npx"]},"good":{"command":"npx"}}}`, []MCPServer{bad, good}, ErrIncomplete},
 		{"blank command", `{"mcpServers":{"bad":{"command":" "},"good":{"command":"npx"}}}`, []MCPServer{bad, good}, ErrIncomplete},
-		{"no name", `{"mcpServers":{"":{"command":"npx"}}}`, []MCPServer{{Command: "npx", Source: file}}, nil},
+		{"no name", `{"mcpServers":{"":{"command":"npx"}}}`, []MCPServer{{Command: "npx", Package: unknownNPM, Source: file}}, nil},
 		{"mcpServers not an object", `{"mcpServers":[{"command":"npx"}]}`, nil, ErrIncomplete},
 		{"not an object", `["npx"]`, nil, ErrIncomplete},
 
@@ -192,8 +216,15 @@ func TestInventoryMCPConfig(t *testing.T) {
 			[]MCPServer{{Name: "good", URL: "https://a.example", Source: file}}, nil},
 		{"disabled", `{"mcpServers":{"good":{"disabled":true,"command":"npx"}}}`, []MCPServer{good}, nil},
 
-		// The tools read keys exactly as written.
-		{"other-case keys", `{"mcpServers":{"good":{"command":"npx","Command":"node","URL":"https://a.example"}},"MCPServers":{"x":{"command":"node"}}}`, []MCPServer{good}, nil},
+		// Some parsers, such as Go's, read these too, and others don't.
+		{"other-case keys", `{"mcpServers":{"good":{"command":"npx","Command":"node","URL":"https://a.example"}},"MCPServers":{"x":{"command":"node"}}}`, []MCPServer{good}, ErrIncomplete},
+		{"other-case mcpServers", `{"mcpservers":{"x":{"command":"node"}}}`, nil, ErrIncomplete},
+		{"other-case command", `{"mcpServers":{"good":{"command":"npx","COMMAND":"node"}}}`, []MCPServer{good}, ErrIncomplete},
+		{"other-case args", `{"mcpServers":{"good":{"command":"npx","args":["a"],"Args":["b"]}}}`, []MCPServer{good}, ErrIncomplete},
+		{"other-case url", `{"mcpServers":{"good":{"command":"npx","Url":"https://a.example"}}}`, []MCPServer{good}, ErrIncomplete},
+		{"other-case serverUrl", `{"mcpServers":{"good":{"command":"npx","serverURL":"https://a.example"}}}`, []MCPServer{good}, ErrIncomplete},
+		{"long s in a key", `{"mcpServers":{"good":{"command":"npx"}},"mcp\u017fervers":{}}`, []MCPServer{good}, ErrIncomplete},
+		{"other-case keys elsewhere", `{"Command":1,"mcpServers":{"good":{"command":"npx","env":{"URL":"x","COMMAND":"y"},"x":{"Url":1}}}}`, []MCPServer{good}, nil},
 		{"duplicate field", `{"mcpServers":{"good":{"command":"node","command":"npx"}}}`, []MCPServer{good}, nil},
 		{"duplicate field without a value", `{"mcpServers":{"bad":{"command":"npx","command":null}}}`, []MCPServer{bad}, ErrIncomplete},
 		{"duplicate server", `{"mcpServers":{"good":{"command":"node"},"good":{"command":"npx"}}}`,
@@ -204,16 +235,16 @@ func TestInventoryMCPConfig(t *testing.T) {
 		{"duplicate mcpServers cut short", `{"mcpServers":{"good":{"command":"npx"}},"mcpServers":{`, []MCPServer{good}, ErrUnparsable},
 		{"prototype", `{"__proto__":{"mcpServers":{"x":{"command":"node"}}},"mcpServers":{"good":{"command":"npx"}}}`, []MCPServer{good}, ErrIncomplete},
 		{"name is a URL", `{"mcpServers":{"https://a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
-			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+			[]MCPServer{{Name: "https://a.example", Command: "npx", Package: unknownNPM, Source: file}}, nil},
 		{"name is a URL with characters that are ignored", `{"mcpServers":{"\u0001ht\ntps:a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
-			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
-		{"name in two lines", `{"mcpServers":{"a\nb":{"command":"npx"}}}`, []MCPServer{{Name: "a\nb", Command: "npx", Source: file}}, nil},
+			[]MCPServer{{Name: "https://a.example", Command: "npx", Package: unknownNPM, Source: file}}, nil},
+		{"name in two lines", `{"mcpServers":{"a\nb":{"command":"npx"}}}`, []MCPServer{{Name: "a\nb", Command: "npx", Package: unknownNPM, Source: file}}, nil},
 		{"name is a URL without slashes", `{"mcpServers":{"https:a.example/?key=FAKE-npm-token-0000":{"command":"npx"}}}`,
-			[]MCPServer{{Name: "https://a.example", Command: "npx", Source: file}}, nil},
+			[]MCPServer{{Name: "https://a.example", Command: "npx", Package: unknownNPM, Source: file}}, nil},
 		{"long name", `{"mcpServers":{"` + strings.Repeat("a", maxMCPValueSize) + `":{"command":"npx"}}}`,
-			[]MCPServer{{Name: strings.Repeat("a", maxMCPValueSize), Command: "npx", Source: file}}, nil},
+			[]MCPServer{{Name: strings.Repeat("a", maxMCPValueSize), Command: "npx", Package: unknownNPM, Source: file}}, nil},
 		{"huge name", `{"mcpServers":{"` + strings.Repeat("a", maxMCPValueSize+1) + `":{"command":"npx"}}}`,
-			[]MCPServer{{Name: "…", Command: "npx", Source: file}}, nil},
+			[]MCPServer{{Name: "…", Command: "npx", Package: unknownNPM, Source: file}}, nil},
 		{"escaped keys", `{"mcp\u0053ervers":{"g\u006fod":{"c\u006fmmand":"npx"}}}`, []MCPServer{good}, nil},
 
 		{"comments", "// a\n{/* b */\"mcpServers\"/**/:{//c\r\n\"good\":{\"command\":\"npx\"}}}// d", []MCPServer{good}, nil},
@@ -224,6 +255,12 @@ func TestInventoryMCPConfig(t *testing.T) {
 		// can't be told.
 		{"comment with a line separator", "{// \u2028\"mcpServers\":{\"x\":{\"command\":\"npx\"}},\n}", nil, ErrUnparsable},
 		{"comment with a carriage return", "{// \r\"mcpServers\":{\"x\":{\"command\":\"npx\"}},\n}", nil, ErrUnparsable},
+
+		// What came before it is as clear as before any other mistake.
+		{"unclear comment after the servers", "{\"mcpServers\":{\"good\":{\"command\":\"npx\"}} // x\ry\n}", []MCPServer{good}, ErrUnparsable},
+		{"unclear comment between servers", "{\"mcpServers\":{\"good\":{\"command\":\"npx\"}, // x\u2029\n\"x\":{\"command\":\"node\"}}}", []MCPServer{good}, ErrUnparsable},
+		{"unclear comment at the end", `{"mcpServers":{"good":{"command":"npx"}}}` + "// x\ry", []MCPServer{good}, ErrUnparsable},
+		{"only an unclear comment", "// x\ry", nil, ErrUnparsable},
 
 		{"cut short", `{"mcpServers":{"good":{"command":"npx"},`, []MCPServer{good}, ErrUnparsable},
 		{"cut short in an entry", `{"mcpServers":{"good":{"command":"npx","args":[`, []MCPServer{good}, ErrUnparsable},
@@ -250,7 +287,7 @@ func TestInventoryMCPConfig(t *testing.T) {
 // Claude Code keeps the servers of every project in one file.
 func TestInventoryMCPClaudeState(t *testing.T) {
 	const file = ".claude.json"
-	good := MCPServer{Name: "good", Command: "npx", Source: file, Project: "/p"}
+	good := MCPServer{Name: "good", Command: "npx", Package: unknownNPM, Source: file, Project: "/p"}
 	other := MCPServer{Name: "x", Command: "node", Source: file, Project: "/p"}
 	tests := []struct {
 		name    string
@@ -260,7 +297,7 @@ func TestInventoryMCPClaudeState(t *testing.T) {
 	}{
 		{"project", `{"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good}, nil},
 		{"project and user", `{"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}}}},"mcpServers":{"good":{"command":"npx"}}}`,
-			[]MCPServer{{Name: "good", Command: "npx", Source: file}, good}, nil},
+			[]MCPServer{{Name: "good", Command: "npx", Package: unknownNPM, Source: file}, good}, nil},
 		{"project not an object", `{"projects":{"/q":1,"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good}, ErrIncomplete},
 		{"projects not an object", `{"projects":[]}`, nil, ErrIncomplete},
 		{"duplicate project", `{"projects":{"/p":{"mcpServers":{"x":{"command":"node"}}},"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`, []MCPServer{good, other}, nil},
@@ -268,9 +305,9 @@ func TestInventoryMCPClaudeState(t *testing.T) {
 		{"duplicate projects", `{"projects":{"/q":{"mcpServers":{"x":{"command":"node"}}}},"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}}}}}`,
 			[]MCPServer{good, {Name: "x", Command: "node", Source: file, Project: "/q"}}, nil},
 		{"long folder", `{"projects":{"` + strings.Repeat("a", maxMCPValueSize) + `":{"mcpServers":{"good":{"command":"npx"}}}}}`,
-			[]MCPServer{{Name: "good", Command: "npx", Source: file, Project: strings.Repeat("a", maxMCPValueSize)}}, nil},
+			[]MCPServer{{Name: "good", Command: "npx", Package: unknownNPM, Source: file, Project: strings.Repeat("a", maxMCPValueSize)}}, nil},
 		{"huge folder", `{"projects":{"` + strings.Repeat("a", maxMCPValueSize+1) + `":{"mcpServers":{"good":{"command":"npx"}}}}}`,
-			[]MCPServer{{Name: "good", Command: "npx", Source: file, Project: "…"}}, nil},
+			[]MCPServer{{Name: "good", Command: "npx", Package: unknownNPM, Source: file, Project: "…"}}, nil},
 		{"cut short", `{"projects":{"/p":{"mcpServers":{"good":{"command":"npx"}`, []MCPServer{good}, ErrUnparsable},
 	}
 	for _, tt := range tests {
@@ -280,15 +317,21 @@ func TestInventoryMCPClaudeState(t *testing.T) {
 			assertOneError(t, res, file, tt.wantErr)
 		})
 	}
+	// Its older name is read the same way.
+	res := scanFile(t, ".claude/.config.json", tests[0].config)
+	assertServers(t, res.MCPServers, []MCPServer{{Name: "good", Command: "npx", Package: unknownNPM, Source: ".claude/.config.json", Project: "/p"}})
+	for _, config := range []string{`{"Projects":{}}`, `{"projects":{"/p":{"MCPServers":{}}}}`} {
+		assertOneError(t, scanFile(t, file, config), file, ErrIncomplete)
+	}
 	// No other tool's file has projects.
-	res := scanFile(t, ".cursor/mcp.json", tests[0].config)
+	res = scanFile(t, ".cursor/mcp.json", tests[0].config)
 	assertServers(t, res.MCPServers, nil)
 }
 
 // A plugin's .mcp.json may hold its servers without "mcpServers" around them.
 func TestInventoryMCPUnwrapped(t *testing.T) {
 	const file = "plugin/.mcp.json"
-	good := MCPServer{Name: "good", Command: "npx", Source: file}
+	good := MCPServer{Name: "good", Command: "npx", Package: unknownNPM, Source: file}
 	tests := []struct {
 		name    string
 		config  string
@@ -515,7 +558,7 @@ func TestInventoryMCPLinkLimits(t *testing.T) {
 	if want := maxMCPServers + maxMCPServers/2 + 1; len(res.MCPServers) != want {
 		t.Errorf("got %d servers, want %d", len(res.MCPServers), want)
 	}
-	if other := (MCPServer{Name: "other", Command: "npx", Source: "c1/.mcp.json"}); !slices.Contains(res.MCPServers, other) {
+	if other := (MCPServer{Name: "other", Command: "npx", Package: unknownNPM, Source: "c1/.mcp.json"}); !slices.Contains(res.MCPServers, other) {
 		t.Errorf("missing %+v", other)
 	}
 	var paths []string
@@ -539,7 +582,7 @@ func TestInventoryMCPLinks(t *testing.T) {
 	const config = `{"mcpServers":{"s":{"command":"npx"}}}`
 	fakemachine.WriteFiles(t, outside, map[string]string{"mcp.json": config})
 	server := func(source string) []MCPServer {
-		return []MCPServer{{Name: "s", Command: "npx", Source: source}}
+		return []MCPServer{{Name: "s", Command: "npx", Package: unknownNPM, Source: source}}
 	}
 	type errs map[string]error
 	for _, tt := range []struct {
@@ -568,6 +611,15 @@ func TestInventoryMCPLinks(t *testing.T) {
 		{"editor's folder without one", ".cursor", "dotfiles/empty", nil, errs{".cursor": ErrLinkNotFollowed}},
 		{"dangling editor's folder", ".cursor", "gone", nil, errs{".cursor": ErrLinkNotFollowed}},
 		{"absolute editor's folder", ".devin", outside, nil, errs{".devin": ErrLinkNotFollowed}},
+
+		{"Cursor plugin", ".cursor/plugins/local/x", "../../../dotfiles/full", server(".cursor/plugins/local/x/mcp.json"), nil},
+		{"Cursor plugin outside", ".cursor/plugins/local/x", outside, nil, errs{".cursor/plugins/local/x": ErrLinkNotFollowed}},
+		// The plugins in these would have to be listed, and links only opened.
+		{"Cursor's plugins", ".cursor/plugins", "../dotfiles/empty", nil, errs{".cursor/plugins": ErrLinkNotFollowed}},
+		{"Cursor's local plugins", ".cursor/plugins/local", "../../dotfiles/empty", nil, errs{".cursor/plugins/local": ErrLinkNotFollowed}},
+		{"versions of a Cursor plugin", ".cursor/plugins/cache/m/p", "../../../../dotfiles/empty", nil, errs{".cursor/plugins/cache/m/p": ErrLinkNotFollowed}},
+		{"Claude Code's folder", ".claude", "dotfiles/empty", nil, nil},
+		{"Claude Code's folder outside", ".claude", outside, nil, errs{".claude": ErrLinkNotFollowed}},
 
 		{"program", ".local/bin/claude", filepath.Join(outside, "mcp.json"), nil, nil},
 		{"configuration in bin", "bin/.mcp.json", "../dotfiles/renamed", server("bin/.mcp.json"), nil},
@@ -680,5 +732,55 @@ func TestParseMCPConfigCancelled(t *testing.T) {
 	servers, err := parseMCPConfig(ctx, []byte(`{"mcpServers":{"a":{"command":"npx"}}}`), ".mcp.json", &limits)
 	if len(servers) != 0 || !errors.Is(err, context.Canceled) {
 		t.Errorf("got %v and error %v, want none and context.Canceled", servers, err)
+	}
+}
+
+// However long a file's strings are and however deep they are, reading it takes
+// only a few times its size. The parser's copies of them would add up to between
+// 14 and 67 times that.
+func TestParseMCPConfigMemory(t *testing.T) {
+	const size = 4 << 20
+	long := strings.Repeat("\xff", size) // each byte becomes three
+	open := `{"` + strings.Repeat("\xff", 6*maxMCPValueSize) + `":`
+	deep := strings.Repeat(open, size/len(open))
+	for _, tt := range []struct {
+		name, config string
+		want         []MCPServer
+	}{
+		{"command", `{"mcpServers":{"a":{"command":"` + long + `"}}}`, []MCPServer{{Name: "a", Command: "…"}}},
+		{"url", `{"mcpServers":{"a":{"url":"` + long + `"}}}`, []MCPServer{{Name: "a", URL: "…"}}},
+		{"argument", `{"mcpServers":{"a":{"command":"npx","args":["` + long + `"]}}}`, []MCPServer{{Name: "a", Command: "npx", Package: unknownNPM}}},
+		{"name", `{"mcpServers":{"` + long + `":{"command":"x"}}}`, []MCPServer{{Name: "…", Command: "x"}}},
+		{"other key", `{"` + long + `":1}`, nil},
+		{"name in a file that is cut short", `{"mcpServers":{"` + long + `":{"command":"x"`, []MCPServer{{Name: "…", Command: "x"}}},
+		{"folder in a broken file", `{"projects":{"` + long + `":{"mcpServers":{"a":{"command":"x"}x`, []MCPServer{{Name: "a", Command: "x", Project: "…"}}},
+		{"deep keys in a file that is cut short", deep, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			config := []byte(tt.config)
+			limits := fullMCPLimits
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			servers, _ := parseMCPConfig(t.Context(), config, ".claude.json", &limits)
+			runtime.ReadMemStats(&after)
+			assertServers(t, servers, tt.want)
+			if got := after.TotalAlloc - before.TotalAlloc; got > 4*size {
+				t.Errorf("parsing %d bytes allocated %d", len(config), got)
+			}
+		})
+	}
+}
+
+// The walk asks this about every file on the disk.
+func TestMCPConfigFileRequiredAllocations(t *testing.T) {
+	for _, p := range []string{"src/README.md", "node_modules/a/package.json", ".cursor/plugins/cache/x/package.json"} {
+		api := newFileAPI(p, nil)
+		if n := testing.AllocsPerRun(100, func() {
+			if (mcpConfig{}).FileRequired(api) {
+				t.Errorf("%s is wanted", p)
+			}
+		}); n != 0 {
+			t.Errorf("FileRequired(%s) allocates %v times, want 0", p, n)
+		}
 	}
 }

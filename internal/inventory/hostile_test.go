@@ -218,7 +218,7 @@ func TestInventoryMCPHostile(t *testing.T) {
 	}
 	if os.Geteuid() == 0 {
 		// Root reads the unreadable directory anyway.
-		want = []MCPServer{{Name: "outside-root", Command: "npx", Source: h.Unreadable + "/.mcp.json"}}
+		want = []MCPServer{{Name: "outside-root", Command: "npx", Package: unknownNPM, Source: h.Unreadable + "/.mcp.json"}}
 	} else {
 		wantErrs[h.Unreadable] = fs.ErrPermission
 	}

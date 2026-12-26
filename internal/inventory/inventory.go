@@ -46,6 +46,9 @@ const (
 	// OSV calls "VSCode:https://open-vsx.org", because nothing on disk records
 	// which of the two an extension came from.
 	VSCode Ecosystem = "VSCode"
+	// Docker is the ecosystem of container images, from Docker Hub or, if the
+	// name starts with a host, from another registry. Only an [MCPPackage] is in it.
+	Docker Ecosystem = "Docker"
 )
 
 // normalize returns the one spelling of a package's name that the ecosystem's
@@ -193,8 +196,8 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			s.scanFile(ctx, path, d)
 		case isLink(d.Type()):
 			s.nameExtension(path)
-			if configs := linkedMCPConfigs(path); len(configs) > 0 {
-				s.scanLinked(ctx, path, d, configs)
+			if configs, more := linkedMCPConfigs(path); len(configs) > 0 || more {
+				s.scanLinked(ctx, path, d, configs, more)
 			} else {
 				s.skipLink(path, d)
 			}
@@ -284,15 +287,16 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 }
 
 // scanLinked reads configs, the MCP configurations that can be behind the link at
-// path. A link that wasn't followed gives one error, however many it can hide.
-func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, configs []string) {
-	missed := linkHidesExtensions(path)
+// path. more is whether there can be others, which aren't looked for. A link that
+// wasn't followed gives one error, however many it can hide.
+func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, configs []string, more bool) {
+	missed := more || linkHidesExtensions(path)
 	s.linked += 1 + len(configs)
 	toFile, err := s.resolveLink(ctx, path)
 	switch {
 	case err != nil:
 		missed, configs = true, nil
-	case toFile && configs[0] != path:
+	case toFile && !slices.Contains(configs, path):
 		configs = nil // they would be in a folder
 	}
 	for _, config := range configs {
