@@ -1,0 +1,14 @@
+{
+  "lockfileVersion": 0,
+  "workspaces": {
+    "": {
+      "name": "fake-bun-app",
+      "dependencies": {
+        "picocolors": "^1.1.1",
+      },
+    },
+  },
+  "packages": {
+    "picocolors": ["picocolors@1.1.1", "", {}, "sha512-FAKE-integrity-0009"],
+  }
+}

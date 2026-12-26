@@ -32,7 +32,7 @@ After each attack, developers had to work out by hand whether they were affected
 
 ## How it works
 
-affectd reads package manifests, extension folders and MCP configuration files with [OSV-SCALIBR](https://github.com/google/osv-scalibr). It parses files and never runs package managers or package code.
+affectd reads package manifests, extension folders and MCP configuration files, mostly with [OSV-SCALIBR](https://github.com/google/osv-scalibr). It parses files and never runs package managers or package code.
 
 Threat data comes as a single file, built every hour by a public GitHub Actions workflow and signed with [Sigstore](https://www.sigstore.dev). affectd downloads it, checks the signature, and matches locally. Your inventory never leaves your machine, and affectd has no servers and no telemetry.
 
