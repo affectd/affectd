@@ -1,10 +1,7 @@
 package inventory
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,51 +11,30 @@ import (
 	scalibrinv "github.com/google/osv-scalibr/inventory"
 )
 
-// maxYarnPackages is how many names a yarn.lock may list. Each keeps a package
-// in memory, and maxYarnLockSize alone would allow hundreds of thousands.
-const maxYarnPackages = 20000
-
 // yarnLockfile reads a yarn.lock. SCALIBR's extractor chooses the files but
 // doesn't read them: it takes an entry's name from the first range alone, and a
 // tag ("evil@npm:latest") for an alias.
 type yarnLockfile struct{ fileExtractor }
 
-// Extract reads the form that yarn writes. yarn 2 and later read any YAML, so
-// what isn't in that form is reported with ErrIncomplete, and the rest is kept.
+// Extract reads the form that yarn writes. What isn't in that form is reported
+// with ErrIncomplete, and the rest is kept.
 func (yarnLockfile) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	b, err := io.ReadAll(input.Reader)
-	if err != nil {
+	var r yarnReader
+	if err := readLines(input.Reader, r.read); err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	if hasOddLineBreak(b) {
-		return scalibrinv.Inventory{}, errLockfileForm
-	}
-	var r yarnReader
-	for line := range bytes.Lines(b) {
-		r.read(string(bytes.TrimRight(line, "\r\n")))
-		if r.names > maxYarnPackages {
-			return scalibrinv.Inventory{}, errLockfileEntries
-		}
-	}
 	r.endEntry()
+	inv := scalibrinv.Inventory{Packages: r.pkgs}
 	if r.incomplete {
-		err = ErrIncomplete
+		return inv, ErrIncomplete
 	}
-	return scalibrinv.Inventory{Packages: r.pkgs}, err
-}
-
-// hasOddLineBreak reports whether b has a line break other than "\n" and
-// "\r\n". Package managers write no other, but some parsers end a line there, so
-// they would see lines that a reader of "\n" doesn't.
-func hasOddLineBreak(b []byte) bool {
-	return bytes.Count(b, []byte("\r")) != bytes.Count(b, []byte("\r\n")) ||
-		bytes.Contains(b, []byte("\u0085")) || bytes.Contains(b, []byte("\u2028")) || bytes.Contains(b, []byte("\u2029"))
+	return inv, nil
 }
 
 // yarnReader collects the packages of a yarn.lock from its lines.
 type yarnReader struct {
 	pkgs       []*extractor.Package
-	names      int // how many names the entries have, some of them repeated
+	names      int // how many ranges the entries have
 	entry      *yarnEntry
 	incomplete bool // whether something wasn't in the form yarn writes
 }
@@ -75,7 +51,7 @@ type yarnEntry struct {
 	name, version, resolution string // fields
 }
 
-func (r *yarnReader) read(line string) {
+func (r *yarnReader) read(line string) error {
 	switch trimmed := strings.TrimLeft(line, " "); {
 	case trimmed == "" || trimmed[0] == '#':
 	case line == ":" && r.entry != nil:
@@ -88,6 +64,10 @@ func (r *yarnReader) read(line string) {
 	case line[2] != ' ': // deeper lines hold the entry's dependencies
 		r.readField(line[2:])
 	}
+	if r.names > maxTextLockEntries {
+		return errLockfileEntries
+	}
+	return nil
 }
 
 // startEntry reads the line that holds an entry's ranges. In version 1 each one
@@ -128,16 +108,7 @@ func yarnText(s string) (text, rest string, ok bool) {
 		text = plainYarnText.FindString(s)
 		return text, s[len(text):], text != ""
 	}
-	for i := 1; i < len(s); i++ {
-		switch s[i] {
-		case '\\':
-			i++ // the next byte is escaped, so it can't end the string
-		case '"':
-			err := json.Unmarshal([]byte(s[:i+1]), &text)
-			return text, s[i+1:], err == nil
-		}
-	}
-	return "", "", false
+	return quotedText(s)
 }
 
 // addRange adds the package that spec, such as "evil@^6.0.0" or
@@ -169,13 +140,6 @@ func (e *yarnEntry) addRange(spec string) bool {
 	return !strings.HasPrefix(wanted, "npm:") // yarn doesn't write an alias of an alias
 }
 
-// splitSpec splits "name@range". The name can be scoped, and the range missing.
-func splitSpec(spec string) (name, wanted string) {
-	unscoped := strings.TrimPrefix(spec, "@")
-	name, wanted, _ = strings.Cut(unscoped, "@")
-	return spec[:len(spec)-len(unscoped)] + name, wanted
-}
-
 // appendNew appends s unless it is the last element: an entry's ranges mostly
 // ask for the same package.
 func appendNew(list []string, s string) []string {
@@ -184,10 +148,6 @@ func appendNew(list []string, s string) []string {
 	}
 	return append(list, s)
 }
-
-// plainYarnValue matches the versions that yarn writes, and the other values that
-// it writes without quotes.
-var plainYarnValue = regexp.MustCompile(`^[\w.+-]+$`)
 
 // readField reads a field of the entry, such as `version "1.0.0"`, or
 // "version: 1.0.0" in later versions.
@@ -214,7 +174,7 @@ func (r *yarnReader) readField(line string) {
 	if strings.HasPrefix(value, `"`) {
 		text, rest, ok = yarnText(value)
 	}
-	if !ok || rest != "" || (text == value || key == "version") && !plainYarnValue.MatchString(text) {
+	if !ok || rest != "" || (text == value || key == "version") && !plainValue.MatchString(text) {
 		r.incomplete = true
 		return
 	}

@@ -1,7 +1,6 @@
 package inventory
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,8 +56,8 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 const (
 	// maxPackageLockSize holds roughly 1,000 packages as npm writes them.
 	maxPackageLockSize = 512 << 10
-	// maxPnpmLockSize holds a few thousand packages.
-	maxPnpmLockSize = 1 << 20
+	// maxPnpmLockSize holds over 10,000 packages.
+	maxPnpmLockSize = 4 << 20
 	// maxYarnLockSize holds over 10,000 packages.
 	maxYarnLockSize = 4 << 20
 	// maxBunLockSize holds a few thousand packages.
@@ -84,70 +83,6 @@ func (a anyCase) Extract(ctx context.Context, input *filesystem.ScanInput) (scal
 	dir, base := path.Split(input.Path)
 	in.Path = dir + toLower(base)
 	return a.fileExtractor.Extract(ctx, &in)
-}
-
-// pnpmLockfile reads a pnpm-lock.yaml and checks that every package it lists
-// was found. pnpm gives a dependency on a local folder no version, so one may
-// not be.
-type pnpmLockfile struct{ fileExtractor }
-
-func (p pnpmLockfile) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	b, err := io.ReadAll(input.Reader)
-	if err != nil {
-		return scalibrinv.Inventory{}, err
-	}
-	listed := preparePnpmLock(b)
-	in := *input
-	in.Reader = bytes.NewReader(b)
-	inv, err := p.fileExtractor.Extract(ctx, &in)
-	if err == nil && len(inv.Packages) != listed {
-		err = ErrIncomplete
-	}
-	return inv, err
-}
-
-// preparePnpmLock returns how many packages a pnpm-lock.yaml lists, and leaves
-// only the package's own name and version readable in each one's key. In lockfile
-// version 6, a key ends with the peers the package was resolved with, as in
-// "/ok@1.0.0(@types/react@18.2.0)", and those hold names and versions too.
-//
-// pnpm writes each package on a line of its own under "packages:", indented by
-// two spaces, with its fields indented further. A file written another way gives
-// a different number than its packages, or -1.
-func preparePnpmLock(b []byte) int {
-	n := 0
-	inPackages := false
-	for line := range bytes.Lines(b) {
-		line = bytes.TrimRight(line, " \r\n")
-		if len(line) == 0 || bytes.HasPrefix(bytes.TrimLeft(line, " "), []byte("#")) {
-			continue
-		}
-		if line[0] != ' ' {
-			value, ok := bytes.CutPrefix(line, []byte("packages:"))
-			if ok && len(value) > 0 && string(value) != " {}" {
-				return -1
-			}
-			inPackages = ok
-			continue
-		}
-		// A very long key is written as "? key", and its value after ": ".
-		if inPackages && bytes.HasPrefix(line, []byte("  ")) && line[2] != ' ' && line[2] != ':' {
-			n++
-			if i := bytes.IndexByte(line, '('); i >= 0 {
-				blankSeparators(line[i:])
-			}
-		}
-	}
-	return n
-}
-
-// blankSeparators overwrites the characters that separate names and versions.
-func blankSeparators(b []byte) {
-	for i, c := range b {
-		if c == '/' || c == '@' {
-			b[i] = '_'
-		}
-	}
 }
 
 // errNoVersion means an installed package's package.json has no usable

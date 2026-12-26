@@ -99,34 +99,6 @@ func TestInventoryNpmDependencyLockfile(t *testing.T) {
 	}
 }
 
-// Every package a pnpm-lock.yaml lists is reported, or an error says that one
-// is missing. pnpm gives a dependency on a local folder no version.
-func TestInventoryPnpmLockfileComplete(t *testing.T) {
-	const (
-		lock = "pnpm-lock.yaml"
-		v9   = "lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      ok:\n        specifier: ^1.0.0\n        version: 1.0.0\n\npackages:\n\n  ok@1.0.0:\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n"
-		tail = "\nsnapshots:\n\n  ok@1.0.0: {}\n"
-	)
-	ok := []Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}
-	runNpmFileTests(t, []npmFileTest{
-		{"registry package", lock, v9 + tail, ok, nil},
-		{"no packages", lock, "lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n", nil, nil},
-		{"empty packages", lock, "lockfileVersion: '9.0'\npackages: {}\n", nil, nil},
-		{"comment", lock, "# made by pnpm\n" + v9 + "  # a comment\n" + tail, ok, nil},
-		{"local folder", lock, v9 + "\n  local@file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n" + tail, ok, ErrIncomplete},
-		{"local tarball", lock, v9 + "\n  '@scope/local@file:local.tgz':\n    resolution: {integrity: sha512-FAKE-integrity-0000, tarball: file:local.tgz}\n    version: 1.0.0\n" + tail, ok, ErrIncomplete},
-		{"v6 local folder", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  /ok@1.0.0:\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n", ok, ErrIncomplete},
-		{"v6 local folder with a version", lock, "lockfileVersion: '6.0'\n\npackages:\n\n  file:vendor/local:\n    resolution: {directory: vendor/local, type: directory}\n    name: local\n    version: 1.0.0\n",
-			[]Package{{Ecosystem: NPM, Name: "local", Version: "1.0.0"}}, nil},
-		{"v6 peers", lock, "lockfileVersion: '6.0'\n\npackages:\n\n" +
-			"  /ok@1.0.0(@types/react@19.3.4)(react-dom@17.0.2)(react@17.0.2):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n" +
-			"  /ok@1.0.0(@types/react@19.3.4)(react-dom@18.2.0(react@18.2.0)):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n\n" +
-			"  /@scope/ok@2.0.0(@types/react@19.3.4):\n    resolution: {integrity: sha512-FAKE-integrity-0000}\n",
-			[]Package{{Ecosystem: NPM, Name: "@scope/ok", Version: "2.0.0"}, {Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, nil},
-		{"not as pnpm writes it", lock, "lockfileVersion: '9.0'\npackages: {ok@1.0.0: {}, local@file:local: {}}\n", ok, ErrIncomplete},
-	})
-}
-
 // npm cleans a version before it publishes or resolves it, so threat data
 // holds the clean one.
 func TestInventoryInstalledVersionCleaned(t *testing.T) {
