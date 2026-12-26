@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/affectd/affectd/internal/fakemachine"
@@ -60,4 +61,36 @@ func TestInventoryNpmHostile(t *testing.T) {
 	if asRoot {
 		t.Log("running as root, so the unreadable directory was read; CI checks the refusal")
 	}
+}
+
+// A package whose folder or package.json can't be read is still installed. The
+// folder names it.
+func TestInventoryUnreadablePackage(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"node_modules/evil/package.json": `{"name":"evil","version":"6.6.6"}`,
+		"node_modules/@s/b/package.json": `{"name":"@s/b","version":"6.6.6"}`,
+	})
+	folder, manifest := filepath.Join(dir, "node_modules", "evil"), filepath.Join(dir, "node_modules", "@s", "b", "package.json")
+	for _, name := range []string{folder, manifest} {
+		if err := os.Chmod(name, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(name, 0o700) }) //nolint:gosec // restores a test folder so TempDir can remove it
+	}
+	want := []Package{
+		{NPM, "@s/b", "", []string{"node_modules/@s/b/package.json"}},
+		{NPM, "evil", "", []string{"node_modules/evil"}},
+	}
+	wantErrs := map[string]error{"node_modules/@s/b/package.json": fs.ErrPermission, "node_modules/evil": fs.ErrPermission}
+	if os.Geteuid() == 0 { // root reads both
+		want[0].Version = "6.6.6"
+		want[1] = Package{NPM, "evil", "6.6.6", []string{"node_modules/evil/package.json"}}
+		wantErrs = nil
+	}
+
+	res := scanDir(t, dir)
+
+	assertPackages(t, res.Packages, want)
+	assertErrors(t, res, wantErrs)
 }

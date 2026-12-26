@@ -84,16 +84,16 @@ func TestInventoryNpmFileNameCase(t *testing.T) {
 func TestInventoryNpmDependencyLockfile(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
-		"Node_Modules/host/package.json":      `{"name":"host","version":"1.0.0"}`,
-		"Node_Modules/host/package-lock.json": `{"lockfileVersion":3,"packages":{"node_modules/other":{"version":"6.6.6"}}}`,
-		"Node_Modules/host/pnpm-lock.yaml":    "lockfileVersion: '9.0'\npackages:\n  other@6.6.6: {}\n",
-		"Node_Modules/host/yarn.lock":         "other@^6.0.0:\n  version \"6.6.6\"\n",
-		"Node_Modules/host/bun.lock":          `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
-		"node_module\u017f/host/package.json": `{"name":"host","version":"1.0.0"}`,
-		"node_module\u017f/host/bun.lock":     `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
+		"Node_Modules/host/package.json":            `{"name":"host","version":"1.0.0"}`,
+		"Node_Modules/host/package-lock.json":       `{"lockfileVersion":3,"packages":{"node_modules/other":{"version":"6.6.6"}}}`,
+		"Node_Modules/host/pnpm-lock.yaml":          "lockfileVersion: '9.0'\npackages:\n  other@6.6.6: {}\n",
+		"Node_Modules/host/yarn.lock":               "other@^6.0.0:\n  version \"6.6.6\"\n",
+		"Node_Modules/host/bun.lock":                `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
+		"other/node_module\u017f/host/package.json": `{"name":"host","version":"1.0.0"}`,
+		"other/node_module\u017f/host/bun.lock":     `{"lockfileVersion":1,"packages":{"other":["other@6.6.6"]}}`,
 	})
 	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, []Package{{NPM, "host", "1.0.0", []string{"Node_Modules/host/package.json", "node_module\u017f/host/package.json"}}})
+	assertPackages(t, res.Packages, []Package{{NPM, "host", "1.0.0", []string{"Node_Modules/host/package.json", "other/node_module\u017f/host/package.json"}}})
 	if len(res.Errors) != 0 {
 		t.Errorf("Errors = %v, want none", res.Errors)
 	}
@@ -191,32 +191,6 @@ func TestInventoryPackagesRoot(t *testing.T) {
 	}
 }
 
-// A package whose folder or package.json can't be read is still installed. The
-// folder names it.
-func TestInventoryUnreadablePackage(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads every folder; CI runs this without root")
-	}
-	dir := t.TempDir()
-	fakemachine.WriteFiles(t, dir, map[string]string{
-		"node_modules/evil/package.json": `{"name":"evil","version":"6.6.6"}`,
-		"node_modules/@s/b/package.json": `{"name":"@s/b","version":"6.6.6"}`,
-	})
-	folder, manifest := filepath.Join(dir, "node_modules", "evil"), filepath.Join(dir, "node_modules", "@s", "b", "package.json")
-	for _, name := range []string{folder, manifest} {
-		if err := os.Chmod(name, 0); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(name, 0o700) }) //nolint:gosec // restores a test folder so TempDir can remove it
-	}
-	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, []Package{
-		{NPM, "@s/b", "", []string{"node_modules/@s/b/package.json"}},
-		{NPM, "evil", "", []string{"node_modules/evil"}},
-	})
-	assertErrors(t, res, map[string]error{"node_modules/@s/b/package.json": fs.ErrPermission, "node_modules/evil": fs.ErrPermission})
-}
-
 // nestedLock returns a lockfile with n packages, each nested in the one before.
 func nestedLock(n int) string {
 	return `{"dependencies":` + strings.Repeat(`{"a":{"version":"1.0.0","dependencies":`, n) + `{}` + strings.Repeat(`}}`, n) + `}`
@@ -311,6 +285,12 @@ func TestInventoryNpmLockfileBothLists(t *testing.T) {
 		{"another version", lock, packages + `"ok":{"version":"6.6.6"}}}`, found, ErrIncomplete},
 		{"another alias", lock, packages + `"ok":{"version":"npm:evil@1.0.0"}}}`, found, ErrIncomplete},
 		{"another address", lock, packages + `"evil":{"version":"https://example.com/evil.tgz"}}}`, found, ErrIncomplete},
+		{"address of a linked folder", lock, packages + `"local":{"version":"https://example.com/evil.tgz"}}}`, found, nil},
+		{"address of a link to another name", lock, `{"packages":{"node_modules/evil":{"link":true,"resolved":"x"},"x":{"name":"ok","version":"1.0.0"}},"dependencies":{"evil":{"version":"file:x"}}}`,
+			[]Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, nil},
+		{"another address in place of a link", lock, `{"packages":{"node_modules/evil":{"link":true,"resolved":"x"}},"dependencies":{"evil":{"version":"https://example.com/evil.tgz"}}}`, nil, ErrIncomplete},
+		{"local tarball in place of a link", lock, `{"packages":{"node_modules/evil":{"link":true,"resolved":"x"}},"dependencies":{"evil":{"version":"file:evil.tgz"}}}`, nil, ErrIncomplete},
+		{"another address for a folder", lock, packages + `"tarball":{"version":"https://example.com/evil.tgz"}}}`, found, ErrIncomplete},
 		{"nested package", lock, packages + `"ok":{"version":"1.0.0","dependencies":{"evil":{"version":"6.6.6"}}}}}`, found, ErrIncomplete},
 		{"before packages", lock, `{"dependencies":{"evil":{"version":"6.6.6"}},"packages":{"node_modules/ok":{"version":"1.0.0"}}}`, []Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrIncomplete},
 		{"no packages", lock, `{"packages":{},"dependencies":{"evil":{"version":"6.6.6"}}}`, nil, ErrIncomplete},
@@ -361,6 +341,19 @@ func TestInventoryNpmLockfileEntries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// npm ignores a package-lock.json beside an npm-shrinkwrap.json, however its name
+// is written.
+func TestInventoryNpmShrinkwrapFirst(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"npm-shrinkwrap.json":    `{"packages":{"node_modules/ok":{"version":"1.0.0"}}}`,
+		"package-lock.j\u017fon": `{"packages":{"node_modules/unused":{"version":"1.0.0"}}}`,
+	})
+	res := scanDir(t, dir)
+	assertPackages(t, res.Packages, []Package{{NPM, "ok", "1.0.0", []string{"npm-shrinkwrap.json"}}})
+	assertErrors(t, res, nil)
 }
 
 // npm reads an npm-shrinkwrap.json through a link, which the scan doesn't

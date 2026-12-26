@@ -24,10 +24,12 @@ const maxLockNesting = 100
 
 var (
 	// errLockfileForm means a lockfile isn't in the form its package manager
-	// writes: it has a key that npm or bun doesn't read, a path they would
-	// write another way, or packages nested deeper than maxLockNesting.
+	// writes, such as a key that npm or bun doesn't read, a path or an alias
+	// that they would write another way, packages nested deeper than
+	// maxLockNesting, or an unusual line break.
 	errLockfileForm = errors.New("lockfile isn't in the form its package manager writes")
-	// errLockfileEntries means a lockfile lists more than maxLockEntries.
+	// errLockfileEntries means a lockfile lists more than maxLockEntries, or
+	// maxTextLockEntries for yarn.lock and pnpm-lock.yaml.
 	errLockfileEntries = errors.New("lockfile lists too many packages")
 )
 
@@ -43,7 +45,8 @@ type strictLockfile struct {
 type lockfileCheck func([]byte) (contents []byte, listed map[lockPackage]bool, err error)
 
 // lockPackage is a package that a lockfile lists. If all it gives is a name and
-// the address to install from, the package's own version isn't known.
+// the address to install from, the package's own version isn't known, and
+// version is the address or empty.
 type lockPackage struct {
 	name, version string
 	address       bool
@@ -94,7 +97,7 @@ func (c *checkedReader) Read(p []byte) (int, error) {
 // checkPackageLock checks a package-lock.json or npm-shrinkwrap.json.
 func checkPackageLock(b []byte) ([]byte, map[lockPackage]bool, error) {
 	c := newLockChecker(b)
-	c.listed, c.folders = map[lockPackage]bool{}, map[string]bool{}
+	c.listed, c.installs = map[lockPackage]bool{}, map[lockPackage]bool{}
 	err := c.object([]string{"lockfileVersion", "packages", "dependencies"}, func(key string) error {
 		switch key {
 		case "packages":
@@ -108,12 +111,16 @@ func checkPackageLock(b []byte) ([]byte, map[lockPackage]bool, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	// "packages" gives the name in the package itself, which can differ from the
-	// one that "dependencies" installs it as.
-	for name := range c.folders {
-		delete(c.listed, lockPackage{name: name, address: true})
+	listed := map[lockPackage]bool{}
+	for p := range c.listed {
+		switch {
+		case !p.address:
+			listed[p] = true
+		case !c.installs[p]:
+			listed[lockPackage{name: p.name, address: true}] = true
+		}
 	}
-	return b, c.listed, c.end()
+	return b, listed, c.end()
 }
 
 // checkBunLock checks a bun.lock. bun leaves a comma after the last item of a
@@ -138,10 +145,10 @@ func checkBunLock(b []byte) ([]byte, map[lockPackage]bool, error) {
 type lockChecker struct {
 	dec     *jsontext.Decoder
 	entries int
-	// listed are the packages in a package-lock.json, and folders the names of
-	// the folders that its "packages" installs into.
-	listed  map[lockPackage]bool
-	folders map[string]bool
+	// listed are the packages in a package-lock.json. installs are the folders
+	// that its "packages" installs into, by name, and the address of each. The
+	// package in one can have another name, which is the one that is listed.
+	listed, installs map[lockPackage]bool
 }
 
 func newLockChecker(b []byte) *lockChecker {
@@ -196,12 +203,18 @@ func (c *lockChecker) npmEntries(byName bool) error {
 			return errLockfileForm
 		}
 		return c.entry(func() error {
-			if !byName {
-				c.folders[nameFromFolder(key)] = true
-			}
-			p, link, err := c.npmEntry()
-			if err != nil || key == "" || link {
+			p, resolved, link, err := c.npmEntry()
+			if err != nil || key == "" {
 				return err
+			}
+			if link {
+				resolved = "file:" + resolved // as "dependencies" has it
+			}
+			if !byName {
+				c.installs[lockPackage{name: nameFromFolder(key), version: resolved, address: true}] = true
+			}
+			if link {
+				return nil
 			}
 			switch {
 			case byName:
@@ -217,15 +230,15 @@ func (c *lockChecker) npmEntries(byName bool) error {
 	})
 }
 
-// npmEntry checks one package and returns what it says it is, and whether it is
-// a link to a folder. Only the fields that say what a package is matter. The
-// packages nested in it are added to c.listed.
-func (c *lockChecker) npmEntry() (p lockPackage, link bool, err error) {
+// npmEntry checks one package and returns what it says it is, where it comes
+// from, and whether it is a link to a folder. Only the fields that say what a
+// package is matter. The packages nested in it are added to c.listed.
+func (c *lockChecker) npmEntry() (p lockPackage, resolved string, link bool, err error) {
 	err = c.object([]string{"name", "version", "resolved", "link", "dependencies"}, func(key string) error {
 		if key == "dependencies" {
 			return c.npmEntries(true)
 		}
-		if key != "name" && key != "version" && key != "link" {
+		if key != "name" && key != "version" && key != "resolved" && key != "link" {
 			return c.dec.SkipValue()
 		}
 		if kind := c.dec.PeekKind(); kind == '{' || kind == '[' {
@@ -240,12 +253,14 @@ func (c *lockChecker) npmEntry() (p lockPackage, link bool, err error) {
 			p.name = tok.String()
 		case "version":
 			p.version = tok.String()
+		case "resolved":
+			resolved = tok.String()
 		case "link":
 			link = tok.Kind() == 't'
 		}
 		return nil
 	})
-	return p, link, err
+	return p, resolved, link, err
 }
 
 // dependency returns the package that an entry of "dependencies" installs: the
@@ -257,12 +272,12 @@ func dependency(key, version string) (lockPackage, error) {
 			return lockPackage{}, errLockfileForm // npm writes it in lower case
 		}
 		if strings.ContainsAny(version, ":/") {
-			return lockPackage{name: key, address: true}, nil
+			return lockPackage{name: key, version: version, address: true}, nil
 		}
 		return lockPackage{name: key, version: version}, nil
 	}
 	name, version := splitSpec(alias)
-	if name == "" || version == "" {
+	if version == "" {
 		return lockPackage{}, errLockfileForm
 	}
 	return lockPackage{name: name, version: version}, nil
