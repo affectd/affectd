@@ -463,8 +463,8 @@ func TestInventoryNpmLockfileMisleading(t *testing.T) {
 }
 
 // npm 11 and older read an npm-shrinkwrap.json through a link, which the scan
-// doesn't follow. The package-lock.json beside it is then reported, because it may
-// not be what npm installs from.
+// doesn't follow. The link is then reported, because the package-lock.json beside
+// it may not be what npm installs from.
 func TestInventoryNpmLinkedShrinkwrap(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
@@ -476,9 +476,7 @@ func TestInventoryNpmLinkedShrinkwrap(t *testing.T) {
 	}
 	res := scanDir(t, dir)
 	assertPackages(t, res.Packages, []Package{{NPM, "evil", "6.6.6", []string{"package-lock.json"}}})
-	if len(res.Errors) != 1 || res.Errors[0].Path != "package-lock.json" || !errors.Is(res.Errors[0], ErrUnparsable) {
-		t.Errorf("Errors = %v, want one for package-lock.json", res.Errors)
-	}
+	assertOneError(t, res, "npm-shrinkwrap.json", ErrLinkNotFollowed)
 }
 
 // npm installs a package by the registry's data, whatever its package.json

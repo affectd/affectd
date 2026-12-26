@@ -46,20 +46,10 @@ var (
 // line of each package, which takes over a second for 6,000 packages.
 type packageLockfile struct{ fileExtractor }
 
-// Extract reads the form that npm writes, and refuses any other.
+// Extract reads the form that npm writes, and refuses any other. npm 11 and older
+// read an npm-shrinkwrap.json instead of the package-lock.json beside it, and npm
+// 12 doesn't read one at all, so the scan reads both.
 func (packageLockfile) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	dir, base := path.Split(input.Path)
-	if base == "package-lock.json" {
-		// npm 11 and older read an npm-shrinkwrap.json instead of this file, and
-		// npm 12 doesn't read one at all, so the scan reads both. Opening it here
-		// makes the scan report one that is a link to a file it scans, as it
-		// doesn't follow links.
-		if f, err := input.FS.Open(dir + "npm-shrinkwrap.json"); err == nil {
-			if err := f.Close(); err != nil {
-				return scalibrinv.Inventory{}, err
-			}
-		}
-	}
 	b, err := io.ReadAll(input.Reader)
 	if err != nil {
 		return scalibrinv.Inventory{}, err
