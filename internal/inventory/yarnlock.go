@@ -67,7 +67,7 @@ func (r *yarnReader) read(line string) error {
 	case line[2] != ' ': // deeper lines hold the entry's dependencies
 		r.readField(line[2:])
 	}
-	if r.names > maxTextLockEntries {
+	if r.names > maxLockEntries {
 		return errLockfileEntries
 	}
 	return nil

@@ -30,10 +30,10 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 		guard        func(fileExtractor) fileExtractor
 		maxSize      int64
 	}{
-		{packagelockjson.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkPackageLock} }, maxPackageLockSize},
+		{packagelockjson.New, func(ex fileExtractor) fileExtractor { return packageLockfile{ex} }, maxPackageLockSize},
 		{pnpmlock.New, func(ex fileExtractor) fileExtractor { return pnpmLockfile{ex} }, maxPnpmLockSize},
 		{yarnlock.New, func(ex fileExtractor) fileExtractor { return yarnLockfile{ex} }, maxYarnLockSize},
-		{bunlock.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkBunLock} }, maxBunLockSize},
+		{bunlock.New, func(ex fileExtractor) fileExtractor { return bunLockfile{ex} }, maxBunLockSize},
 	}
 	exs := make([]ecosystemExtractor, 0, len(lockfiles)+1)
 	for _, l := range lockfiles {
@@ -53,8 +53,8 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 // limit is reported as too large; those of its packages that are installed are
 // still found through node_modules.
 const (
-	// maxPackageLockSize holds roughly 1,000 packages as npm writes them.
-	maxPackageLockSize = 512 << 10
+	// maxPackageLockSize holds about 8,000 packages as npm writes them.
+	maxPackageLockSize = 4 << 20
 	// maxPnpmLockSize holds about 20,000 packages.
 	maxPnpmLockSize = 4 << 20
 	// maxYarnLockSize holds over 10,000 packages.
