@@ -82,7 +82,10 @@ func TestInventoryNpm(t *testing.T) {
 
 // Files crafted to hide a package either give its name or an error.
 func TestInventoryNpmCrafted(t *testing.T) {
-	const yarn1, yarn4 = "yarn-1/yarn.lock", "yarn-4/yarn.lock"
+	const (
+		npm1, npm2   = "npm-lock-1/package-lock.json", "npm-lock-2/package-lock.json"
+		yarn1, yarn4 = "yarn-1/yarn.lock", "yarn-4/yarn.lock"
+	)
 	res := scanDir(t, filepath.Join("..", "..", "testdata", "fixtures", "npm-crafted"))
 	assertPackages(t, res.Packages, []Package{
 		{NPM, "evil-escaped", "6.6.6", []string{yarn1}},
@@ -91,8 +94,13 @@ func TestInventoryNpmCrafted(t *testing.T) {
 		{NPM, "evil-tag", "6.6.6", []string{yarn4}},
 		{NPM, "evil-two-versions", "6.6.6", []string{yarn1}},
 		{NPM, "safe", "6.6.6", []string{yarn1, yarn4}},
+		{NPM, "safe-in-packages", "1.0.0", []string{npm2}},
 	})
-	assertErrors(t, res, map[string]error{yarn1: ErrIncomplete})
+	assertErrors(t, res, map[string]error{
+		npm1:  ErrUnparsable, // an alias written as "NPM:"
+		npm2:  ErrIncomplete, // a package that only npm 6 sees
+		yarn1: ErrIncomplete,
+	})
 }
 
 // assertErrors checks that res has exactly one error for each path in want.

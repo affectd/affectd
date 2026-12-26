@@ -250,6 +250,51 @@ func TestInventoryNpmLockfileForm(t *testing.T) {
 	})
 }
 
+// A version can be an alias for another package. npm takes "NPM:" for "npm:", but
+// writes only the second, and always with a version.
+func TestInventoryNpmLockfileAlias(t *testing.T) {
+	const lock = "package-lock.json"
+	v1 := func(version string) string {
+		return `{"lockfileVersion":1,"dependencies":{"safe":{"version":"` + version + `"}}}`
+	}
+	runNpmFileTests(t, []npmFileTest{
+		{"alias", lock, v1("npm:evil@6.6.6"), []Package{{Ecosystem: NPM, Name: "evil", Version: "6.6.6"}}, nil},
+		{"scoped alias", lock, v1("npm:@scope/evil@6.6.6"), []Package{{Ecosystem: NPM, Name: "@scope/evil", Version: "6.6.6"}}, nil},
+		{"capitals", lock, v1("NPM:evil@6.6.6"), nil, ErrUnparsable},
+		{"without a version", lock, v1("npm:evil"), nil, ErrUnparsable},
+		{"scope without a version", lock, v1("npm:@evil"), nil, ErrUnparsable},
+		{"scoped name without a version", lock, v1("npm:@evil/x"), nil, ErrUnparsable},
+		{"empty version", lock, v1("npm:evil@"), nil, ErrUnparsable},
+		{"nested", lock, `{"dependencies":{"a":{"version":"1.0.0","dependencies":{"safe":{"version":"Npm:evil@6.6.6"}}}}}`, nil, ErrUnparsable},
+		{"v3", lock, `{"packages":{"node_modules/safe":{"version":"npm:evil@6.6.6"}}}`, nil, ErrUnparsable},
+		{"address with a path", lock, `{"packages":{"node_modules/priv":{"version":"FAKE-user/priv"}}}`, []Package{{Ecosystem: NPM, Name: "priv"}}, nil},
+	})
+}
+
+// A version 2 lockfile lists every package twice: npm 7 and later read
+// "packages", and npm 6 reads "dependencies".
+func TestInventoryNpmLockfileBothLists(t *testing.T) {
+	const (
+		lock     = "package-lock.json"
+		packages = `{"lockfileVersion":2,"packages":{"node_modules/ok":{"version":"1.0.0"},"node_modules/alias":{"name":"real","version":"2.0.0"},` +
+			`"node_modules/git":{"version":"3.0.0","resolved":"git+ssh://git@example.com/git.git#0000"},"node_modules/local":{"link":true,"resolved":"local"},"local":{"version":"4.0.0"},` +
+			`"node_modules/tarball":{"name":"inside","version":"5.0.0","resolved":"https://example.com/inside.tgz"}},"dependencies":{`
+		same = `"ok":{"version":"1.0.0"},"alias":{"version":"npm:real@2.0.0"},"git":{"version":"git+ssh://git@example.com/git.git#0000"},"local":{"version":"file:local"},"tarball":{"version":"https://example.com/inside.tgz"}`
+	)
+	found := []Package{{Ecosystem: NPM, Name: "git", Version: "3.0.0"}, {Ecosystem: NPM, Name: "inside", Version: "5.0.0"}, {Ecosystem: NPM, Name: "local", Version: "4.0.0"},
+		{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}, {Ecosystem: NPM, Name: "real", Version: "2.0.0"}}
+	runNpmFileTests(t, []npmFileTest{
+		{"same", lock, packages + same + `}}`, found, nil},
+		{"another package", lock, packages + same + `,"evil":{"version":"6.6.6"}}}`, found, ErrIncomplete},
+		{"another version", lock, packages + `"ok":{"version":"6.6.6"}}}`, found, ErrIncomplete},
+		{"another alias", lock, packages + `"ok":{"version":"npm:evil@1.0.0"}}}`, found, ErrIncomplete},
+		{"another address", lock, packages + `"evil":{"version":"https://example.com/evil.tgz"}}}`, found, ErrIncomplete},
+		{"nested package", lock, packages + `"ok":{"version":"1.0.0","dependencies":{"evil":{"version":"6.6.6"}}}}}`, found, ErrIncomplete},
+		{"before packages", lock, `{"dependencies":{"evil":{"version":"6.6.6"}},"packages":{"node_modules/ok":{"version":"1.0.0"}}}`, []Package{{Ecosystem: NPM, Name: "ok", Version: "1.0.0"}}, ErrIncomplete},
+		{"no packages", lock, `{"packages":{},"dependencies":{"evil":{"version":"6.6.6"}}}`, nil, ErrIncomplete},
+	})
+}
+
 // Every package a lockfile lists is reported, or an error says that one is
 // missing.
 func TestInventoryNpmLockfileComplete(t *testing.T) {
