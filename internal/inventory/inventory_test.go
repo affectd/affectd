@@ -86,6 +86,7 @@ func TestInventoryNpmCrafted(t *testing.T) {
 		npm1, npm2   = "npm-lock-1/package-lock.json", "npm-lock-2/package-lock.json"
 		npm3, npm3r  = "npm-lock-3/package-lock.json", "npm-lock-3-resolved/package-lock.json"
 		npm12        = "npm-12/package-lock.json"
+		npmYarn      = "npm-yarn/yarn.lock"
 		pnpm, merge  = "pnpm-9/pnpm-lock.yaml", "pnpm-9-merge/pnpm-lock.yaml"
 		yarn1, yarn4 = "yarn-1/yarn.lock", "yarn-4/yarn.lock"
 	)
@@ -103,14 +104,16 @@ func TestInventoryNpmCrafted(t *testing.T) {
 		{NPM, "local-folder", "", []string{pnpm}},
 		{NPM, "safe", "1.0.0", []string{merge, pnpm}},
 		{NPM, "safe", "6.6.6", []string{yarn1, yarn4}},
+		{NPM, "safe-beside-yarn", "1.0.0", []string{"npm-yarn/package-lock.json", npmYarn}},
 		{NPM, "safe-in-packages", "1.0.0", []string{npm2}},
 	})
 	assertErrors(t, res, map[string]error{
-		npm1:  ErrUnparsable, // an alias written as "NPM:"
-		npm2:  ErrIncomplete, // a package that only npm 6 sees
-		npm3r: ErrUnparsable, // an alias in place of an address
-		merge: ErrIncomplete, // a package that YAML merges in
-		yarn1: ErrIncomplete, // an entry with two versions
+		npm1:    ErrUnparsable, // an alias written as "NPM:"
+		npm2:    ErrIncomplete, // a package that only npm 6 sees
+		npmYarn: ErrIncomplete, // an alias in place of an address
+		npm3r:   ErrUnparsable, // an alias in place of an address
+		merge:   ErrIncomplete, // a package that YAML merges in
+		yarn1:   ErrIncomplete, // an entry with two versions
 	})
 }
 

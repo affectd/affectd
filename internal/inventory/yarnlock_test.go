@@ -151,3 +151,31 @@ func TestInventoryYarnEntries(t *testing.T) {
 		})
 	}
 }
+
+// npm takes the address of a package from yarn.lock if there is no
+// package-lock.json or that one has none, and installs another package if it isn't
+// an address.
+func TestInventoryYarnResolved(t *testing.T) {
+	evil := []Package{{Ecosystem: NPM, Name: "evil", Version: "1.0.0"}}
+	entry := func(resolved string) string {
+		return "evil@^1.0.0:\n  version \"1.0.0\"\n  resolved " + resolved + "\n"
+	}
+	var tests []npmFileTest
+	for _, resolved := range []string{
+		`"https://registry.yarnpkg.com/evil/-/evil-1.0.0.tgz#0000"`, `"http://example.com/evil.tgz"`, `"git+ssh://git@example.com/evil.git#0000"`,
+		`"git://example.com/evil.git#0000"`, `"ssh://git@example.com/evil.git#0000"`, `"file:evil.tgz#0000"`, `"file:..\\evil.tgz"`, `""`,
+		`evil-1.0.0.tgz`, `"evil-1.0.0.tgz#0000"`, `"@scope-evil-1.0.0.tar.gz#0000"`, `"./evil.tgz#0000"`, `"../evil.tgz"`, `"/mirror/evil.tgz"`,
+	} {
+		tests = append(tests, npmFileTest{"address " + resolved, "yarn.lock", entry(resolved), evil, nil})
+	}
+	for _, resolved := range []string{
+		`"npm:evil@6.6.6"`, `"NPM:evil@6.6.6"`, `"x@npm:evil@6.6.6"`, `"6.6.6"`, `6.6.6`, `latest`, `"^6.0.0"`, `"u/evil"`, `"u/evil.tgz"`, `"github:u/evil"`,
+		`"x@6.6.6.tgz"`, `"6.6.6#evil.tgz"`, `"npm:evil.tgz"`, `"\u0068ttps://x@npm:evil@6.6.6"`, `" https://example.com/evil.tgz"`, `"git+?||6.6.6"`, `git+?||6.6.6`,
+	} {
+		tests = append(tests, npmFileTest{"another package " + resolved, "yarn.lock", entry(resolved), evil, ErrIncomplete})
+	}
+	tests = append(tests,
+		npmFileTest{"deeper lines", "yarn.lock", "evil@^1.0.0:\n  version \"1.0.0\"\n  resolved:\n    raw \"npm:evil@6.6.6\"\n", evil, ErrIncomplete},
+		npmFileTest{"last of two", "yarn.lock", entry(`"https://example.com/evil.tgz"`) + "  resolved \"npm:evil@6.6.6\"\n", evil, ErrIncomplete})
+	runNpmFileTests(t, tests)
+}

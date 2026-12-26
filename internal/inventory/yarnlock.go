@@ -168,6 +168,20 @@ var yarnValue = regexp.MustCompile(`^([^\s":,]+( [&|] [^\s":,]+)*)?$`)
 // it takes the digits for a number.
 var digitsAndMore = regexp.MustCompile(`^[0-9]+[^0-9]`)
 
+// localTarball matches the paths that yarn 1 can write in "resolved". npm ignores
+// what follows a "#".
+var localTarball = regexp.MustCompile(`^(\.{0,2}/.*|@?[^/@:#]+\.(tgz|tar\.gz)(#.*)?)$`)
+
+// isYarnAddress reports whether the value of a "resolved" field is empty quotes or
+// where yarn 1 downloads a package from. npm reads it too, if there is no
+// package-lock.json or that one has no address for the package, and takes anything
+// else for another package, such as "npm:evil@6.6.6" or fields on deeper lines. It
+// doesn't decode the text.
+func isYarnAddress(value string) bool {
+	resolved := strings.Trim(value, `"`)
+	return value != "" && (isAddress(resolved) || strings.HasPrefix(resolved, "ssh://") || localTarball.MatchString(resolved))
+}
+
 // readField reads a field of the entry, such as `version "1.0.0"`, or
 // "version: 1.0.0" in later versions.
 func (r *yarnReader) readField(line string) {
@@ -190,7 +204,8 @@ func (r *yarnReader) readField(line string) {
 		// Every other key is a word too. If it isn't, it may be one of these
 		// in a form that yarn reads but doesn't write, such as in quotes.
 		if strings.ContainsFunc(key, func(c rune) bool { return (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') }) ||
-			!ok || rest != "" || !quoted && !yarnValue.MatchString(value) {
+			!ok || rest != "" || !quoted && !yarnValue.MatchString(value) ||
+			key == "resolved" && !isYarnAddress(value) {
 			r.incomplete = true
 		}
 		return
