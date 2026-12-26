@@ -18,6 +18,8 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/pnpmlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/yarnlock"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
+
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 // npmExtractors returns the extractors for npm packages: the lockfiles of
@@ -248,4 +250,24 @@ func packageFolder(dir string) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// holdsPackages reports whether npm looks for packages directly in the folder at
+// path p: a node_modules, or a scope's folder in one.
+func holdsPackages(p string) bool {
+	if strings.HasPrefix(path.Base(p), "@") {
+		p = path.Dir(p)
+	}
+	return strings.EqualFold(path.Base(p), "node_modules")
+}
+
+// hidesPackages reports whether the link at path p stands for a folder of
+// installed packages, and leads to one that isn't recognised as that. The links
+// that npm and pnpm make are to the folders of single packages.
+func hidesPackages(root *safeio.Root, p string) bool {
+	if !holdsPackages(p) {
+		return false
+	}
+	target, err := root.LinkTarget(p)
+	return err != nil || !holdsPackages(target)
 }

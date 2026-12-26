@@ -36,6 +36,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
+	"strings"
 )
 
 var (
@@ -44,6 +47,9 @@ var (
 	// ErrNotRegular means the name refers to a directory, FIFO, device or
 	// other file that isn't a regular file.
 	ErrNotRegular = errors.New("not a regular file")
+	// ErrLinkTarget means a symlink can't be resolved inside the root by its
+	// text alone.
+	ErrLinkTarget = errors.New("symlink target can't be resolved inside the root")
 )
 
 // MaxReadFileLimit is the largest limit [Root.ReadFile] accepts. ReadFile
@@ -115,6 +121,29 @@ func (r *Root) IsSymlink(name string) (bool, error) {
 		return false, pathError("lstat", name, err)
 	}
 	return info.Mode()&fs.ModeSymlink != 0, nil
+}
+
+// LinkTarget returns where the symlink name leads, relative to the root. The
+// target may not exist, and may be another link. LinkTarget returns an error if
+// following the link would leave the root, and [ErrLinkTarget] for an absolute
+// target and one with ".." after a folder's name, because that folder can be a
+// link that leads elsewhere.
+func (r *Root) LinkTarget(name string) (string, error) {
+	target, err := r.root.Readlink(name)
+	if err != nil {
+		return "", pathError("readlink", name, err)
+	}
+	absolute := filepath.VolumeName(target) != "" || strings.HasPrefix(filepath.ToSlash(target), "/")
+	target = strings.TrimSuffix(filepath.ToSlash(target), "/")
+	resolved := path.Join(path.Dir(name), target)
+	if absolute || path.Clean(target) != target || !fs.ValidPath(resolved) {
+		return "", pathError("readlink", name, ErrLinkTarget)
+	}
+	// A folder on the way can be a link too.
+	if _, err := r.root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", pathError("readlink", name, err)
+	}
+	return resolved, nil
 }
 
 // WalkDir walks the tree under the root in lexical order, calling fn for the

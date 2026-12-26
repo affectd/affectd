@@ -125,3 +125,32 @@ func TestSafeIOFileStat(t *testing.T) {
 		t.Errorf("Stat() = size %d, mode %v; want a regular file of 5 bytes", info.Size(), info.Mode())
 	}
 }
+
+func TestSafeIOLinkTarget(t *testing.T) {
+	outside := t.TempDir()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "a", "b", "file"), "")
+	r := openRoot(t, dir)
+	for _, tt := range []struct {
+		name, target, want string
+		wantErr            bool
+	}{
+		{"a/sibling", "b", "a/b", false},
+		{"a/up", "../a/b/", "a/b", false},
+		{"a/root", "..", ".", false},
+		{"a/missing", "../x/y", "x/y", false},
+		{"a/link", "up", "a/up", false},
+		{"a/dots", "b/../b", "", true},
+		{"a/escape", "../../x", "", true},
+		{"a/absolute", filepath.Join(dir, "a"), "", true},
+		{"exit", outside, "", true},
+		{"a/beyond", "../exit/x", "", true},
+		{"a/loop", "loop", "", true},
+	} {
+		symlink(t, filepath.FromSlash(tt.target), filepath.Join(dir, filepath.FromSlash(tt.name)))
+		got, err := r.LinkTarget(tt.name)
+		if got != tt.want || (err != nil) != tt.wantErr {
+			t.Errorf("LinkTarget(%q → %q) = %q, %v; want %q, error %t", tt.name, tt.target, got, err, tt.want, tt.wantErr)
+		}
+	}
+}
