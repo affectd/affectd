@@ -16,8 +16,11 @@
 // Three things it can't tell. A program that runs as the user can change or
 // delete rows, which looks like any other write. Damage to the write-ahead log
 // looks like the end of the log, so the last writes can be lost without an
-// error. And an empty store may mean that nothing was scanned yet, not that
-// nothing is installed.
+// error. And the findings may still be those from before the last scan, or none
+// at all, if it wasn't matched yet.
+//
+// Each read sees all of a write or nothing of it, but another process can write
+// between two reads. Those can then be from two scans.
 package store
 
 import (
@@ -40,10 +43,17 @@ var (
 	// usually a newer one, or by another program. It is left as it was.
 	ErrSchema = errors.New("the database is from another version of affectd")
 	// ErrCorrupt means the database is damaged, or its tables aren't the
-	// store's. To replace it, delete its files and scan again, but only while
-	// no other process has it open: that one would go on with the deleted
-	// files, or take the new ones for damaged.
+	// store's. Only the service may replace it, when it starts, by renaming its
+	// files and scanning again.
+	//
+	// Another process may still have it open. On Windows the renaming then
+	// fails, and elsewhere what that process writes is lost. The database's own
+	// file has to be renamed last: SQLite would read an old write-ahead log
+	// into a new database.
 	ErrCorrupt = errors.New("the database is damaged")
+	// ErrNoScan means that no scan was stored yet, so nothing is known about
+	// what is installed.
+	ErrNoScan = errors.New("nothing was scanned yet")
 )
 
 // schemaVersion is the database's user_version. Raise it with every change to
@@ -57,7 +67,15 @@ const schemaVersion = 1
 // A package's locations are one value, with locationSeparator between them. A
 // row for each makes reading and writing about twice as slow, and nothing looks
 // a package up by its location.
-const schema = `CREATE TABLE package (
+//
+// The scan is one row, which every inventory replaces along with the rest.
+const schema = `CREATE TABLE scan (
+	id       INTEGER PRIMARY KEY CHECK (id = 1),
+	root     TEXT NOT NULL,
+	finished INTEGER NOT NULL,
+	unread   INTEGER NOT NULL CHECK (unread >= 0)
+) STRICT;
+CREATE TABLE package (
 	id        INTEGER PRIMARY KEY,
 	ecosystem TEXT NOT NULL,
 	name      TEXT NOT NULL,
@@ -88,6 +106,21 @@ CREATE TABLE finding (
 // locationSeparator can't be part of a location, because no system allows it in
 // a file's path.
 const locationSeparator = "\x00"
+
+// Scan is what is known about the last scan, apart from what it found.
+type Scan struct {
+	// Root is the absolute path of the folder that was scanned. The packages'
+	// locations and the servers' sources are relative to it.
+	Root string
+	// Finished is when the scan ended, in Unix seconds, by the clock of then.
+	// Like Withdrawn, it can be out of range for a [time.Time] if the database
+	// was altered.
+	Finished int64
+	// Unread is how many files, folders and links the scan couldn't read, or
+	// not fully. Unless it is 0, something that wasn't found may be installed
+	// all the same.
+	Unread int
+}
 
 // Kind is what a report says about a package.
 type Kind string
@@ -276,26 +309,36 @@ func userVersion(ctx context.Context, q querier) (int, error) {
 	return version, err
 }
 
-// ReplaceInventory stores the result of a scan in place of the one before.
-// Findings stay as they are until [Store.UpdateFindings], which should follow.
+// ReplaceInventory stores the result of a scan of the folder root, which ended
+// at finished, in Unix seconds, in place of the one before. Findings stay as
+// they are until [Store.UpdateFindings], which should follow.
 //
-// The last call wins, so of two scans that overlap, the one that ends last is
-// kept even if it started first. Each package needs at least one location, as
-// every package from a scan has.
+// Store only scans of the user's home folder, with its absolute path. A scan of
+// another folder would replace what is known about the home folder, and the next
+// match would then drop its findings, so match that one without the store.
 //
-// Never call it with the result of an [inventory.Scan] that returned an error,
-// such as one that couldn't read its root. An empty inventory would replace the
-// real one, and the next match would then drop every finding.
-func (s *Store) ReplaceInventory(ctx context.Context, packages []inventory.Package, servers []inventory.MCPServer) error {
+// The last write wins, whichever scan started or ended first. Each package needs
+// at least one location, as every package from a scan has. An [inventory.Scan]
+// that returned an error has no result, so there is nothing to store and the
+// inventory stays as it is.
+func (s *Store) ReplaceInventory(ctx context.Context, root string, finished int64, result *inventory.Result) error {
+	// One file can have several errors.
+	unread := map[string]bool{}
+	for _, e := range result.Errors {
+		unread[e.Path] = true
+	}
 	return s.write(ctx, "replace the inventory", func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM package; DELETE FROM mcp_server"); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM scan; DELETE FROM package; DELETE FROM mcp_server"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO scan (id, root, finished, unread) VALUES (1, ?, ?, ?)", root, finished, len(unread)); err != nil {
 			return err
 		}
 		insert, err := tx.PrepareContext(ctx, "INSERT INTO package (ecosystem, name, version, locations) VALUES (?, ?, ?, ?)")
 		if err != nil {
 			return err
 		}
-		for _, p := range packages {
+		for _, p := range result.Packages {
 			if _, err := insert.ExecContext(ctx, string(p.Ecosystem), p.Name, p.Version, strings.Join(p.Locations, locationSeparator)); err != nil {
 				return err
 			}
@@ -304,7 +347,7 @@ func (s *Store) ReplaceInventory(ctx context.Context, packages []inventory.Packa
 		if err != nil {
 			return err
 		}
-		for _, m := range servers {
+		for _, m := range result.MCPServers {
 			if _, err := insert.ExecContext(ctx, m.Name, m.Command, m.URL, m.Source, m.Project); err != nil {
 				return err
 			}
@@ -313,8 +356,27 @@ func (s *Store) ReplaceInventory(ctx context.Context, packages []inventory.Packa
 	})
 }
 
+// LastScan returns what is known about the scan that the inventory is from, or
+// [ErrNoScan] if there was none.
+func (s *Store) LastScan(ctx context.Context) (Scan, error) {
+	var scan Scan
+	found := false
+	err := readRows(ctx, s.db, "SELECT root, finished, unread FROM scan", func(rows *sql.Rows) error {
+		found = true
+		return rows.Scan(&scan.Root, &scan.Finished, &scan.Unread)
+	})
+	if err != nil {
+		return Scan{}, dbError(ctx, "read the last scan", err)
+	}
+	if !found {
+		return Scan{}, fmt.Errorf("store: %w", ErrNoScan)
+	}
+	return scan, nil
+}
+
 // Packages returns the packages of the last scan, in the order they were
-// stored.
+// stored. There are none if nothing was scanned yet, which [Store.LastScan]
+// tells apart from a scan that found none.
 func (s *Store) Packages(ctx context.Context) ([]inventory.Package, error) {
 	packages, err := readPackages(ctx, s.db)
 	if err != nil {
@@ -390,6 +452,9 @@ func readFindings(ctx context.Context, q querier) ([]Finding, error) {
 // All of it is one write, so that a match of an older inventory can never
 // replace the findings of a newer one. Other writers wait for match, so it
 // should be quick, and it must not write to the store itself.
+//
+// The service has to call it when it starts, too. If the last process ended
+// between a scan and its match, the findings are still those of the scan before.
 func (s *Store) UpdateFindings(ctx context.Context, match func(installed []inventory.Package, previous []Finding) ([]Finding, error)) error {
 	return s.write(ctx, "update findings", func(ctx context.Context, tx *sql.Tx) error {
 		installed, err := readPackages(ctx, tx)

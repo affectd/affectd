@@ -21,6 +21,12 @@ const fileName = "affectd.db"
 // takes well under a second, so one that takes longer is stuck.
 const busyTimeout = 10 * time.Second
 
+// maxLogSize is what the write that follows a large one cuts the write-ahead log
+// down to, unless a reader still uses it. Without a limit, the log keeps its
+// largest size for as long as the database is open. The limit is about the size
+// at which SQLite copies the log into the database, so small writes stay below.
+const maxLogSize = 4 << 20
+
 // fileSuffixes are what SQLite adds to the database's name for each file it
 // keeps, starting with the database itself.
 var fileSuffixes = []string{"", "-journal", "-wal", "-shm"}
@@ -115,6 +121,7 @@ func openDB(dir string) (*sql.DB, error) {
 			"trusted_schema(0)",
 			"cell_size_check(1)",
 			"temp_store(2)", // in memory, not in the shared temporary folder
+			"journal_size_limit(" + strconv.Itoa(maxLogSize) + ")",
 		},
 	}
 	uri := url.URL{

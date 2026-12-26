@@ -59,7 +59,7 @@ func writeForever(dir string) error {
 		return err
 	}
 	for i := 0; ; i++ {
-		if err := s.ReplaceInventory(context.Background(), manyPackages(writtenPackages, "child-"+strconv.Itoa(i)), nil); err != nil {
+		if err := s.ReplaceInventory(context.Background(), testRoot, testFinished, found(manyPackages(writtenPackages, "child-"+strconv.Itoa(i)), nil)); err != nil {
 			return err
 		}
 		if err := s.UpdateFindings(context.Background(), matchAll); err != nil {
@@ -89,7 +89,7 @@ func writeHalfway(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.ReplaceInventory(ctx, manyPackages(writtenPackages, "whole"), nil); err != nil {
+	if err := s.ReplaceInventory(ctx, testRoot, testFinished, found(manyPackages(writtenPackages, "whole"), nil)); err != nil {
 		return err
 	}
 	if err := s.UpdateFindings(ctx, matchAll); err != nil {
@@ -102,7 +102,7 @@ func writeHalfway(dir string) error {
 	if err != nil {
 		return err
 	}
-	return s.ReplaceInventory(ctx, manyPackages(writtenPackages, "half"), nil)
+	return s.ReplaceInventory(ctx, testRoot, testFinished+1, found(manyPackages(writtenPackages, "half"), nil))
 }
 
 // matchAll reports every package, after checking that it was given one
@@ -210,7 +210,7 @@ func TestStoreConcurrentAccess(t *testing.T) {
 	}
 	wg.Go(func() {
 		for i := range rounds {
-			if err := s.ReplaceInventory(t.Context(), manyPackages(writtenPackages, "parent-"+strconv.Itoa(i)), nil); err != nil {
+			if err := s.ReplaceInventory(t.Context(), testRoot, testFinished, found(manyPackages(writtenPackages, "parent-"+strconv.Itoa(i)), nil)); err != nil {
 				t.Errorf("write: %v", err)
 				return
 			}
@@ -231,6 +231,7 @@ func TestStoreKilledWriter(t *testing.T) {
 	startWriter(t, "halfway", dir)()
 	s := openStore(t, dir)
 	assertStored(t, s, manyPackages(writtenPackages, "whole"), nil, wholeFindings(t))
+	assertScan(t, s, Scan{Root: testRoot, Finished: testFinished})
 }
 
 func wholeFindings(t *testing.T) []Finding {
@@ -254,7 +255,7 @@ func TestStoreConcurrentOpen(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				if err := s.ReplaceInventory(t.Context(), testPackages, testServers); err != nil {
+				if err := s.ReplaceInventory(t.Context(), testRoot, testFinished, found(testPackages, testServers)); err != nil {
 					t.Error(err)
 				}
 				if err := s.Close(); err != nil {

@@ -58,7 +58,7 @@ func assertMode(t *testing.T, path string, want fs.FileMode) {
 }
 
 // inUse are the files of a database that is open.
-var inUse = []string{fileName, fileName + "-wal", fileName + "-shm"}
+var inUse = []string{"affectd.db", "affectd.db-wal", "affectd.db-shm"}
 
 func TestStorePermissions(t *testing.T) {
 	for _, umask := range []int{0, 0o022, 0o777} {
@@ -101,8 +101,8 @@ func TestStorePermissionsTakenAway(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, fileName+"-journal"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, suffix := range fileSuffixes {
-		if err := os.Chmod(filepath.Join(dir, fileName+suffix), 0o666); err != nil {
+	for _, name := range databaseFiles {
+		if err := os.Chmod(filepath.Join(dir, name), 0o666); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,10 +135,10 @@ func TestStoreFolderLink(t *testing.T) {
 // A hard link under one of the database's names is refused, and the file that
 // it shares keeps its content and mode. SQLite would overwrite that file.
 func TestStoreHardLink(t *testing.T) {
-	for _, suffix := range fileSuffixes {
+	for _, name := range databaseFiles {
 		dir := t.TempDir()
 		writeStore(t, dir, testPackages)
-		path := filepath.Join(dir, fileName+suffix)
+		path := filepath.Join(dir, name)
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Fatal(err)
 		}
@@ -154,11 +154,11 @@ func TestStoreHardLink(t *testing.T) {
 			t.Fatal(err)
 		}
 		if s, err := Open(t.Context(), dir); !errors.Is(err, errOtherNames) {
-			t.Errorf("Open with a hard link at %s = %v, %v; want errOtherNames", fileName+suffix, s, err)
+			t.Errorf("Open with a hard link at %s = %v, %v; want errOtherNames", name, s, err)
 		}
 		assertMode(t, other, 0o644)
 		if got, err := os.ReadFile(other); err != nil || string(got) != content {
-			t.Errorf("the file linked at %s holds %q, %v; want it unchanged", fileName+suffix, got, err)
+			t.Errorf("the file linked at %s holds %q, %v; want it unchanged", name, got, err)
 		}
 	}
 }
@@ -179,13 +179,13 @@ func TestStoreSpecialFiles(t *testing.T) {
 		"dangling link": func(path string) error { return os.Symlink(filepath.Join(outside, "missing"), path) },
 		"FIFO":          func(path string) error { return syscall.Mkfifo(path, 0o600) },
 	} {
-		for _, suffix := range fileSuffixes {
+		for _, name := range databaseFiles {
 			dir := t.TempDir()
-			if err := create(filepath.Join(dir, fileName+suffix)); err != nil {
+			if err := create(filepath.Join(dir, name)); err != nil {
 				t.Fatal(err)
 			}
 			if s, err := Open(t.Context(), dir); !errors.Is(err, errNotRegular) {
-				t.Errorf("Open with a %s at %s = %v, %v; want errNotRegular", kind, fileName+suffix, s, err)
+				t.Errorf("Open with a %s at %s = %v, %v; want errNotRegular", kind, name, s, err)
 			}
 		}
 	}

@@ -31,10 +31,33 @@ func openStore(tb testing.TB, dir string) *Store {
 	return s
 }
 
+// databaseFiles are the names that the database's files can have. They are
+// written out, so that a name missing from the store's own list is noticed.
+var databaseFiles = []string{"affectd.db", "affectd.db-journal", "affectd.db-wal", "affectd.db-shm"}
+
+// testRoot and testFinished are the scan that the tests store, unless they are
+// about the scan itself.
+const (
+	testRoot     = "/home/dev"
+	testFinished = 1_766_000_000
+)
+
+// found is the result of a scan that could read everything.
+func found(pkgs []inventory.Package, servers []inventory.MCPServer) *inventory.Result {
+	return &inventory.Result{Packages: pkgs, MCPServers: servers}
+}
+
 func replaceInventory(tb testing.TB, s *Store, pkgs []inventory.Package, servers []inventory.MCPServer) {
 	tb.Helper()
-	if err := s.ReplaceInventory(tb.Context(), pkgs, servers); err != nil {
+	if err := s.ReplaceInventory(tb.Context(), testRoot, testFinished, found(pkgs, servers)); err != nil {
 		tb.Fatal(err)
+	}
+}
+
+func assertScan(tb testing.TB, s *Store, want Scan) {
+	tb.Helper()
+	if got, err := s.LastScan(tb.Context()); err != nil || got != want {
+		tb.Errorf("LastScan = %+v, %v; want %+v", got, err, want)
 	}
 }
 
@@ -145,6 +168,108 @@ func TestStoreRoundTrip(t *testing.T) {
 	assertStored(t, s, nil, testServers[:1], nil)
 }
 
+// A store that no scan was stored in, a scan that found nothing and one that
+// couldn't read everything are three different things.
+func TestStoreScan(t *testing.T) {
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	if got, err := s.LastScan(t.Context()); !errors.Is(err, ErrNoScan) {
+		t.Errorf("LastScan of a new store = %+v, %v; want ErrNoScan", got, err)
+	}
+	// Matching isn't scanning.
+	setFindings(t, s, nil)
+	if got, err := s.LastScan(t.Context()); !errors.Is(err, ErrNoScan) {
+		t.Errorf("LastScan after a match = %+v, %v; want ErrNoScan", got, err)
+	}
+
+	const root = "/home/d\xe9v\n" // not UTF-8, as a folder's name can be
+	if err := s.ReplaceInventory(t.Context(), root, 1, &inventory.Result{}); err != nil {
+		t.Fatal(err)
+	}
+	assertScan(t, s, Scan{Root: root, Finished: 1})
+	assertStored(t, s, nil, nil, nil)
+
+	// Two errors about one file are one file that wasn't read.
+	unread := found(testPackages, testServers)
+	unread.Errors = []inventory.FileError{
+		{Path: "a/package-lock.json", Err: inventory.ErrUnparsable},
+		{Path: "a/package-lock.json", Err: inventory.ErrIncomplete},
+		{Path: "private", Err: os.ErrPermission},
+	}
+	if err := s.ReplaceInventory(t.Context(), testRoot, 2, unread); err != nil {
+		t.Fatal(err)
+	}
+	want := Scan{Root: testRoot, Finished: 2, Unread: 2}
+	assertScan(t, s, want)
+	setFindings(t, s, testFindings)
+	assertScan(t, s, want)
+	assertScan(t, openStore(t, dir), want) // it is on disk
+
+	// The scan that is stored last counts, even if its clock was behind.
+	if err := s.ReplaceInventory(t.Context(), testRoot, 1, found(nil, nil)); err != nil {
+		t.Fatal(err)
+	}
+	assertScan(t, s, Scan{Root: testRoot, Finished: 1})
+}
+
+// The file testdata/store/v1.db was written by version 1 of the schema. A
+// change that can't read it anymore needs a new schemaVersion, because Open
+// would call the database of every user damaged.
+//
+// Until a release has the store, the file is written anew when the schema
+// changes: store the values below in a new folder, close the store and copy
+// affectd.db. From then on it stays as it is, and each version adds a file.
+func TestStoreVersion1(t *testing.T) {
+	saved, err := os.ReadFile(filepath.Join("..", "..", "testdata", "store", "v1.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, fileName), saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, dir)
+	assertScan(t, s, Scan{Root: "/home/fake-user", Finished: 1_766_000_000, Unread: 3})
+	assertStored(t, s,
+		[]inventory.Package{
+			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "", Locations: []string{"shop/node_modules/left-pad"}},
+			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "1.3.0", Locations: []string{"api/package-lock.json", "shop/package-lock.json"}},
+		},
+		[]inventory.MCPServer{
+			{Name: "files", Command: "npx", Source: ".claude.json", Project: "/home/fake-user/shop"},
+			{Name: "tickets", URL: "https://mcp.example.com", Source: ".cursor/mcp.json"},
+		},
+		[]Finding{
+			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "1.3.0", Report: "MAL-0000-0001", Kind: Malicious, Source: "osv", SourcesDisagree: true},
+			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "1.3.0", Report: "MAL-0000-0002", Kind: Exploited, Source: "github", Withdrawn: 1_765_000_000},
+		})
+}
+
+// The write-ahead log of one large scan doesn't take up disk space for as long
+// as the service runs.
+func TestStoreLogSize(t *testing.T) {
+	const limit = 4 << 20
+	dir := t.TempDir()
+	s := openStore(t, dir)
+	logSize := func() int64 {
+		info, err := os.Stat(filepath.Join(dir, "affectd.db-wal"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+	large := []inventory.Package{{Ecosystem: inventory.NPM, Name: "a", Version: "1", Locations: []string{strings.Repeat("x", 2*limit)}}}
+	replaceInventory(t, s, large, nil)
+	if size := logSize(); size <= limit {
+		t.Fatalf("the log has %d bytes after a large scan, want more than %d", size, limit)
+	}
+	replaceInventory(t, s, testPackages, testServers)
+	if size := logSize(); size > limit {
+		t.Errorf("the log still has %d bytes after the next scan, want at most %d", size, limit)
+	}
+	assertStored(t, s, testPackages, testServers, nil)
+}
+
 // What real scans return is stored exactly.
 func TestStoreRoundTripScan(t *testing.T) {
 	root, err := safeio.OpenRoot(filepath.Join("..", "..", "testdata", "fixtures"))
@@ -168,7 +293,7 @@ func TestStoreRoundTripScan(t *testing.T) {
 // both readings of a server are kept, and the longest name and version that the
 // inventory allows aren't cut short.
 func TestStoreRoundTripUnclear(t *testing.T) {
-	longName, longVersion := strings.Repeat("n", 512), strings.Repeat("1", 256)
+	longName, longVersion := strings.Repeat("n", 512), "1.0.0-"+strings.Repeat("a", 250)
 	dir := t.TempDir()
 	for name, content := range map[string]string{
 		"app/node_modules/left-pad/index.js": "",
@@ -250,7 +375,7 @@ func TestStoreFailedWrite(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, '`+secret+`'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ReplaceInventory(t.Context(), testPackages[:1], testServers); err == nil {
+	if err := s.ReplaceInventory(t.Context(), "/other", testFinished+1, found(testPackages[:1], testServers)); err == nil {
 		t.Error("ReplaceInventory reported no error for a server it couldn't store")
 	} else if strings.Contains(err.Error(), secret) {
 		t.Errorf("the error quotes a stored name: %v", err)
@@ -272,13 +397,14 @@ func TestStoreFailedWrite(t *testing.T) {
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("UpdateFindings cancelled part-way = %v, want context.Canceled", err)
 	}
-	if err := s.ReplaceInventory(ctx, nil, nil); !errors.Is(err, context.Canceled) {
+	if err := s.ReplaceInventory(ctx, testRoot, testFinished, found(nil, nil)); !errors.Is(err, context.Canceled) {
 		t.Errorf("ReplaceInventory after cancelling = %v, want context.Canceled", err)
 	}
 	if _, err := s.Packages(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("Packages after cancelling = %v, want context.Canceled", err)
 	}
 	assertStored(t, s, testPackages, testServers, testFindings)
+	assertScan(t, s, Scan{Root: testRoot, Finished: testFinished})
 }
 
 // A writer waits for another one, but only as long as its context allows,
@@ -292,7 +418,7 @@ func TestStoreWaitsForWriter(t *testing.T) {
 		assertStored(t, cli, testPackages, testServers, nil)
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
-		if err := cli.ReplaceInventory(ctx, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		if err := cli.ReplaceInventory(ctx, testRoot, testFinished, found(nil, nil)); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("ReplaceInventory during another write = %v, want context.DeadlineExceeded", err)
 		}
 		return testFindings, nil
@@ -420,13 +546,30 @@ func TestStoreAlteredSchema(t *testing.T) {
 			SELECT i AS id, 'npm' AS ecosystem, 'a' AS name, '1' AS version, '' AS locations FROM n`,
 		"index":         "CREATE INDEX i ON package (name)",
 		"missing table": "DROP TABLE finding",
-		"no tables":     "DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding",
+		"no tables":     "DROP TABLE scan; DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding",
 		"other columns": "ALTER TABLE package ADD COLUMN extra TEXT",
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeStore(t, dir, testPackages)
 			execRaw(t, dir, query)
+			if s, err := Open(t.Context(), dir); !errors.Is(err, ErrCorrupt) {
+				t.Errorf("Open = %v, %v; want ErrCorrupt", s, err)
+			}
+		})
+	}
+}
+
+// A scan row that the store never writes is refused.
+func TestStoreAlteredScan(t *testing.T) {
+	for name, query := range map[string]string{
+		"second scan":    "INSERT INTO scan VALUES (2, '/other', 1, 0)",
+		"negative count": "UPDATE scan SET unread = -1",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeStore(t, dir, testPackages)
+			execRaw(t, dir, "PRAGMA ignore_check_constraints = ON; "+query)
 			if s, err := Open(t.Context(), dir); !errors.Is(err, ErrCorrupt) {
 				t.Errorf("Open = %v, %v; want ErrCorrupt", s, err)
 			}
@@ -441,11 +584,14 @@ func TestStoreAlteredWhileOpen(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
 	execRaw(t, dir, `
-		DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding;
+		DROP TABLE scan; DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding;
+		CREATE TABLE scan (id, root, finished, unread);
 		CREATE TABLE package (id, ecosystem, name, version, locations);
 		CREATE TABLE finding (id, ecosystem, name, version, report, kind, source, sources_disagree, withdrawn);
+		INSERT INTO scan VALUES (1, '', '`+secret+`', 0);
 		INSERT INTO package VALUES (1, '`+secret+`', NULL, '', '');
 		INSERT INTO finding VALUES (1, 'npm', 'a', '1', 'MAL-1', 'malicious', 'osv', 0, '`+secret+`')`)
+	_, scanErr := s.LastScan(t.Context())
 	_, pkgsErr := s.Packages(t.Context())
 	_, serversErr := s.MCPServers(t.Context()) // its table is gone
 	_, findingsErr := s.Findings(t.Context())
@@ -454,7 +600,7 @@ func TestStoreAlteredWhileOpen(t *testing.T) {
 		return nil, nil
 	})
 	for name, err := range map[string]error{
-		"Packages": pkgsErr, "MCPServers": serversErr, "Findings": findingsErr, "UpdateFindings": updateErr,
+		"LastScan": scanErr, "Packages": pkgsErr, "MCPServers": serversErr, "Findings": findingsErr, "UpdateFindings": updateErr,
 	} {
 		if !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s = %v, want ErrCorrupt", name, err)
@@ -515,10 +661,10 @@ func TestStoreErrorHidesSchema(t *testing.T) {
 // Something other than a file under one of the database's names is refused,
 // on every system.
 func TestStoreNotAFile(t *testing.T) {
-	for _, suffix := range fileSuffixes {
-		t.Run(fileName+suffix, func(t *testing.T) {
+	for _, name := range databaseFiles {
+		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, fileName+suffix), 0o700); err != nil {
+			if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			if s, err := Open(t.Context(), dir); !errors.Is(err, errNotRegular) {
@@ -539,8 +685,11 @@ func TestStoreClosed(t *testing.T) {
 	if _, err := s.Packages(t.Context()); err == nil {
 		t.Error("Packages worked on a closed store")
 	}
-	if err := s.ReplaceInventory(t.Context(), nil, nil); err == nil {
+	if err := s.ReplaceInventory(t.Context(), testRoot, testFinished, found(nil, nil)); err == nil {
 		t.Error("ReplaceInventory worked on a closed store")
+	}
+	if _, err := s.LastScan(t.Context()); err == nil || errors.Is(err, ErrNoScan) {
+		t.Errorf("LastScan of a closed store = %v, want an error other than ErrNoScan", err)
 	}
 }
 
@@ -563,9 +712,12 @@ func FuzzStoreRoundTrip(f *testing.F) {
 			Ecosystem: inventory.Ecosystem(a), Name: b, Version: c,
 			Report: a, Kind: Kind(b), Source: c, SourcesDisagree: true, Withdrawn: -1,
 		}}
-		replaceInventory(t, s, pkgs, servers)
+		if err := s.ReplaceInventory(t.Context(), a, int64(len(b)), found(pkgs, servers)); err != nil {
+			t.Fatal(err)
+		}
 		setFindings(t, s, findings)
 		assertStored(t, s, pkgs, servers, findings)
+		assertScan(t, s, Scan{Root: a, Finished: int64(len(b))})
 	})
 }
 
@@ -598,10 +750,11 @@ func FuzzStoreTampered(f *testing.F) {
 		}
 		defer s.Close() //nolint:errcheck // may fail on a damaged database too
 		// Any of these may fail on a damaged database; none may crash.
+		_, _ = s.LastScan(t.Context())
 		_, _ = s.Packages(t.Context())
 		_, _ = s.MCPServers(t.Context())
 		_, _ = s.Findings(t.Context())
-		_ = s.ReplaceInventory(t.Context(), testPackages, testServers)
+		_ = s.ReplaceInventory(t.Context(), testRoot, testFinished, found(testPackages, testServers))
 		_ = s.UpdateFindings(t.Context(), func(_ []inventory.Package, previous []Finding) ([]Finding, error) {
 			return previous, nil
 		})
