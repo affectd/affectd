@@ -30,7 +30,7 @@ func (pnpmLockfile) Extract(_ context.Context, input *filesystem.ScanInput) (sca
 type pnpmReader struct {
 	section    pnpmSection
 	entry      *pnpmEntry
-	entries    int
+	entries    int  // how many were kept
 	incomplete bool // whether something wasn't in the form pnpm writes
 	pkgs       []*extractor.Package
 	listed     map[string]bool // the entries of "packages", by their IDs
@@ -125,19 +125,14 @@ func (r *pnpmReader) startEntry(line string) {
 	if ok {
 		id, _, _ := strings.Cut(key, "(")
 		r.entry = &pnpmEntry{id: id}
-		r.entries++
 	}
 }
 
 // pnpmKey returns the key that line starts with, quoted or not, and the rest of
 // line from the colon on.
 func pnpmKey(line string) (key, rest string, ok bool) {
-	switch line[0] {
-	case '"':
-		return quotedText(line)
-	case '\'':
-		key, rest, ok = strings.Cut(line[1:], "'")
-		return key, rest, ok
+	if isQuoted(line) {
+		return pnpmQuoted(line)
 	}
 	// These start something else in YAML, so pnpm quotes a key with one.
 	if strings.ContainsRune("&*!|>%@`{}[],#<-?:", rune(line[0])) {
@@ -147,6 +142,20 @@ func pnpmKey(line string) (key, rest string, ok bool) {
 		key, ok = strings.CutSuffix(line, ":")
 	}
 	return key, line[len(key):], ok
+}
+
+// isQuoted reports whether s starts with a quoted string.
+func isQuoted(s string) bool {
+	return strings.HasPrefix(s, "'") || strings.HasPrefix(s, `"`)
+}
+
+// pnpmQuoted returns the text of the quoted string that s starts with, and the
+// rest of s. No name or version has a single quote, which would be doubled.
+func pnpmQuoted(s string) (text, rest string, ok bool) {
+	if s[0] == '"' {
+		return quotedText(s)
+	}
+	return strings.Cut(s[1:], "'")
 }
 
 // readField reads a field of the entry, such as "version: 1.0.0".
@@ -167,8 +176,8 @@ func (r *pnpmReader) readField(line string) {
 		return
 	}
 	value, rest, ok := m[2], "", plainValue.MatchString(m[2])
-	if strings.HasPrefix(value, "'") || strings.HasPrefix(value, `"`) {
-		value, rest, ok = pnpmKey(value)
+	if isQuoted(value) {
+		value, rest, ok = pnpmQuoted(value)
 	}
 	if !ok || rest != "" {
 		r.incomplete = true
@@ -178,15 +187,17 @@ func (r *pnpmReader) readField(line string) {
 }
 
 // endEntry adds the package of the entry read last. One in "snapshots" waits until
-// all of "packages" has been read.
+// all of "packages" has been read, unless it says nothing that "packages" doesn't.
 func (r *pnpmReader) endEntry() {
 	e := r.entry
 	r.entry = nil
-	switch {
-	case e == nil:
-	case r.section == pnpmSnapshots:
+	if e == nil || r.section == pnpmSnapshots && r.listed[e.id] && e.name == "" && e.version == "" {
+		return
+	}
+	r.entries++
+	if r.section == pnpmSnapshots {
 		r.snapshots = append(r.snapshots, e)
-	default:
+	} else {
 		r.listed[e.id] = true
 		r.add(e)
 	}
@@ -194,6 +205,9 @@ func (r *pnpmReader) endEntry() {
 
 func (r *pnpmReader) result() (scalibrinv.Inventory, error) {
 	r.endEntry()
+	if r.entries > maxTextLockEntries {
+		return scalibrinv.Inventory{}, errLockfileEntries
+	}
 	for _, e := range r.snapshots {
 		if !r.listed[e.id] || e.name != "" || e.version != "" {
 			r.add(e)
@@ -236,8 +250,10 @@ func pnpmPackage(id string) (name, version string, address bool) {
 			return "", "", true
 		case strings.Contains(version, ":"):
 			return name, "", true
-		case strings.Contains(version, "/"): // git@github.com+user/repo/commit
+		case pnpmSSH.MatchString(id):
 			return "", "", true
+		case strings.Contains(version, "/"):
+			return name, "", true
 		}
 		return name, version, false
 	}
@@ -260,3 +276,7 @@ func pnpmPackage(id string) (name, version string, address bool) {
 // pnpmName matches a name, as opposed to an address such as
 // "github.com/user/repo" or "file:folder".
 var pnpmName = regexp.MustCompile(`^(@[^/:]+/)?[^/:]+$`)
+
+// pnpmSSH matches the address of a Git repository in version 5, such as
+// "git@github.com+user/repo/commit".
+var pnpmSSH = regexp.MustCompile(`^git@[^/+]+\+`)

@@ -1,7 +1,6 @@
 package inventory
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -83,8 +82,11 @@ func TestInventoryPnpmFields(t *testing.T) {
 	runNpmFileTests(t, []npmFileTest{
 		{"another name", pnpmFile, pnpmV9 + "  evil@6.6.6:\n    name: safe\n" + pnpmBody, []Package{pkg("evil", "6.6.6"), pkg("safe", "6.6.6")}, nil},
 		{"another name for an address", pnpmFile, pnpmV9 + "  evil@https://example.com/x.tgz:\n    name: safe\n    version: 6.6.6\n", []Package{pkg("evil", ""), pkg("safe", "6.6.6")}, nil},
+		{"another name for a path", pnpmFile, pnpmV9 + "  evil@user/repo:\n    name: safe\n    version: 1.0.0\n", []Package{pkg("evil", ""), pkg("safe", "1.0.0")}, nil},
 		{"another version", pnpmFile, pnpmV9 + "  evil@6.6.6:\n    version: 1.0.0\n" + pnpmBody, []Package{pkg("evil", "1.0.0"), pkg("evil", "6.6.6")}, nil},
 		{"quoted values", pnpmFile, pnpmV6 + "  file:x:\n    name: '@scope/evil'\n    version: \"6.6.6\"\n", []Package{pkg("@scope/evil", "6.6.6")}, nil},
+		{"escaped value", pnpmFile, pnpmV6 + "  file:x:\n    name: \"\\u0065vil\"\n    version: 6.6.6\n", []Package{pkg("evil", "6.6.6")}, nil},
+		{"name in snapshots", pnpmFile, pnpmV9 + "  ok@1.0.0:\n" + pnpmBody + "snapshots:\n\n  ok@1.0.0:\n    name: evil\n", []Package{pkg("evil", "1.0.0"), pkg("ok", "1.0.0")}, nil},
 		{"only in snapshots", pnpmFile, pnpmV9 + "  ok@1.0.0:\n" + pnpmBody + "snapshots:\n\n  ok@1.0.0(x@1.0.0): {}\n\n  evil@6.6.6:\n" + pnpmBody, []Package{pkg("evil", "6.6.6"), pkg("ok", "1.0.0")}, nil},
 		{"snapshots first", pnpmFile, "snapshots:\n  ok@1.0.0: {}\n  tar@file:x: {}\npackages:\n  ok@1.0.0:\n" + pnpmBody + "  tar@file:x:\n    version: 2.0.0\n", []Package{pkg("ok", "1.0.0"), pkg("tar", "2.0.0")}, nil},
 		{"version in snapshots", pnpmFile, pnpmV9 + "  evil@file:x:\n" + pnpmBody + "snapshots:\n\n  evil@file:x:\n    version: 6.6.6\n", []Package{pkg("evil", ""), pkg("evil", "6.6.6")}, nil},
@@ -117,6 +119,7 @@ func TestInventoryPnpmForm(t *testing.T) {
 		"fields on one line":        pnpmV9 + "  ok@1.0.0: {name: evil}\n",
 		"quoted field":              pnpmV9 + "  ok@1.0.0:\n    \"name\": evil\n" + pnpmBody,
 		"fields indented further":   pnpmV9 + "  ok@1.0.0:\n      name: evil\n",
+		"text after a value":        pnpmV9 + "  ok@1.0.0:\n    name: 'evil' x\n" + pnpmBody,
 		"tagged field":              pnpmV9 + "  ok@1.0.0:\n    name: !!str evil\n" + pnpmBody,
 	} {
 		runNpmFileTests(t, []npmFileTest{{name, pnpmFile, content, ok, ErrIncomplete}})
@@ -124,30 +127,31 @@ func TestInventoryPnpmForm(t *testing.T) {
 	runNpmFileTests(t, []npmFileTest{
 		{"bare carriage return", pnpmFile, pnpmV9 + okEntry + "  # x\r  evil@6.6.6: {}\n", nil, ErrUnparsable},
 		{"line separator", pnpmFile, pnpmV9 + okEntry + "  # x\u2028  evil@6.6.6: {}\n", nil, ErrUnparsable},
+		{"paragraph separator", pnpmFile, pnpmV9 + okEntry + "  # x\u2029  evil@6.6.6: {}\n", nil, ErrUnparsable},
+		{"next line", pnpmFile, pnpmV9 + okEntry + "  # x\u0085  evil@6.6.6: {}\n", nil, ErrUnparsable},
 	})
 }
 
 // The packages of a pnpm-lock.yaml are limited by number, not only by the
-// file's size.
+// file's size. pnpm 9 lists each one in "snapshots" too, which doesn't count.
 func TestInventoryPnpmEntries(t *testing.T) {
-	file := func(n int) string {
+	entries := func(prefix string, n int) string {
 		var b strings.Builder
-		b.WriteString(pnpmV9)
 		for i := range n {
-			fmt.Fprintf(&b, "  a%d@1: {}\n", i)
+			fmt.Fprintf(&b, "  %s%d@1: {}\n", prefix, i)
 		}
 		return b.String()
 	}
+	const most = maxTextLockEntries
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
-		"at/" + pnpmFile:   file(maxTextLockEntries),
-		"over/" + pnpmFile: file(maxTextLockEntries + 1),
+		"at/" + pnpmFile:        pnpmV9 + entries("a", most) + "snapshots:\n" + entries("a", most),
+		"over/" + pnpmFile:      pnpmV9 + entries("a", most+1),
+		"snapshots/" + pnpmFile: pnpmV9 + entries("a", most) + "snapshots:\n" + entries("b", 1),
 	})
 	res := scanDir(t, dir)
-	if len(res.Packages) != maxTextLockEntries {
-		t.Errorf("got %d packages, want the %d at the limit", len(res.Packages), maxTextLockEntries)
+	if len(res.Packages) != most {
+		t.Errorf("got %d packages, want the %d at the limit", len(res.Packages), most)
 	}
-	if len(res.Errors) != 1 || res.Errors[0].Path != "over/"+pnpmFile || !errors.Is(res.Errors[0], ErrUnparsable) {
-		t.Errorf("Errors = %v, want one for over/%s", res.Errors, pnpmFile)
-	}
+	assertErrors(t, res, map[string]error{"over/" + pnpmFile: ErrUnparsable, "snapshots/" + pnpmFile: ErrUnparsable})
 }
