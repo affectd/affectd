@@ -383,22 +383,70 @@ func TestInventoryNpmLockfileEntries(t *testing.T) {
 	}
 }
 
-// npm ignores a package-lock.json beside an npm-shrinkwrap.json, however its name
-// is written.
-func TestInventoryNpmShrinkwrapFirst(t *testing.T) {
+// npm 11 and older read an npm-shrinkwrap.json in place of the package-lock.json
+// beside it, and npm 12 ignores it, so both are read.
+func TestInventoryNpmShrinkwrapBeside(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{
-		"npm-shrinkwrap.json":    `{"packages":{"node_modules/ok":{"version":"1.0.0"}}}`,
-		"package-lock.j\u017fon": `{"packages":{"node_modules/unused":{"version":"1.0.0"}}}`,
+		"npm-shrinkwrap.json": `{"packages":{"node_modules/old":{"version":"1.0.0"}}}`,
+		"package-lock.json":   `{"packages":{"node_modules/new":{"version":"1.0.0"}}}`,
 	})
 	res := scanDir(t, dir)
-	assertPackages(t, res.Packages, []Package{{NPM, "ok", "1.0.0", []string{"npm-shrinkwrap.json"}}})
+	assertPackages(t, res.Packages, []Package{
+		{NPM, "new", "1.0.0", []string{"package-lock.json"}},
+		{NPM, "old", "1.0.0", []string{"npm-shrinkwrap.json"}},
+	})
 	assertErrors(t, res, nil)
 }
 
-// npm reads an npm-shrinkwrap.json through a link, which the scan doesn't
-// follow. The package-lock.json beside it is then read, and reported because
-// it may not be what npm installs from.
+// Each of these makes npm install something other than the name and version that
+// the entry seems to have. The file is refused if npm never writes it that way.
+// Otherwise the version is unknown.
+func TestInventoryNpmLockfileMisleading(t *testing.T) {
+	const lock = "package-lock.json"
+	v3 := func(folder, fields string) string { return `{"packages":{"` + folder + `":{` + fields + `}}}` }
+	v1 := func(name, fields string) string { return `{"dependencies":{"` + name + `":{` + fields + `}}}` }
+	evil := func(version string) []Package { return []Package{{Ecosystem: NPM, Name: "evil", Version: version}} }
+	tests := []npmFileTest{
+		{"bundled in older versions", lock, v1("evil", `"version":"6.6.6","resolved":false,"bundled":true`), evil("6.6.6"), nil},
+		{"resolved is true", lock, v1("evil", `"version":"6.6.6","resolved":true`), nil, ErrUnparsable},
+		{"_resolved", lock, v3("node_modules/safe", `"version":"1.0.0","_resolved":"npm:evil@6.6.6"`), nil, ErrUnparsable},
+		{"link has a folder in resolved", lock, `{"packages":{"node_modules/evil":{"link":true,"resolved":"x"},"x":{"name":"evil","version":"6.6.6"}}}`, evil("6.6.6"), nil},
+		{"link in dependencies", lock, v1("safe", `"version":"1.0.0","resolved":"6.6.6","link":true`), nil, ErrUnparsable},
+		{"Git address with an exact version in from", lock, v1("evil", `"version":"git+https://example.com/evil.git#0000","from":"6.6.6"`), evil(""), nil},
+		{"from alone", lock, v1("evil", `"version":"1.0.0","from":"github:u/evil#abc"`), evil(""), nil},
+		{"alias with from", lock, v1("safe", `"version":"npm:evil@1.0.0","from":"github:u/evil#abc"`), evil(""), nil},
+		{"from with integrity", lock, v1("evil", `"version":"6.6.6","from":"evil@^6.0.0","integrity":"sha512-FAKE"`), evil("6.6.6"), nil},
+		{"from with resolved", lock, v1("evil", `"version":"6.6.6","from":"evil@^6.0.0","resolved":"https://example.com/evil.tgz"`), evil("6.6.6"), nil},
+		{"folder of a workspace", lock, v3("packages/evil@next", `"version":"6.6.6"`), []Package{{Ecosystem: NPM, Name: "evil@next", Version: "6.6.6"}}, nil},
+		{"alias of a range", lock, v1("safe", `"version":"npm:evil@~6.6.6"`), evil(""), nil},
+	}
+	for _, resolved := range []string{"6.6.6", "x@6.6.6", "x@npm:evil@6.6.6", "latest", "u/evil", "evil.tgz", " https://example.com/evil.tgz"} {
+		tests = append(tests, npmFileTest{"resolved " + resolved, lock, v3("node_modules/safe", `"version":"1.0.0","resolved":"`+resolved+`"`), nil, ErrUnparsable})
+	}
+	for _, resolved := range []string{"https://example.com/evil.tgz", "http://example.com/evil.tgz", "file:evil.tgz", "git+ssh://git@example.com/evil.git#0000", "git://example.com/evil.git#0000", ""} {
+		tests = append(tests, npmFileTest{"address " + resolved, lock, v3("node_modules/evil", `"version":"6.6.6","resolved":"`+resolved+`"`), evil("6.6.6"), nil})
+	}
+	for _, version := range []string{"~6.6.6", "6.6.6 || 6.6.6", "6.6", "latest", "evil.tgz", "06.6.6", "6.6.6-01", "6.6.6-", "6.6.6-a..b", "6.6.6beta"} {
+		tests = append(tests,
+			npmFileTest{"v3 version " + version, lock, v3("node_modules/evil", `"version":"`+version+`"`), evil(""), nil},
+			npmFileTest{"v1 version " + version, lock, v1("evil", `"version":"`+version+`"`), evil(""), nil})
+	}
+	for _, version := range []string{"0.0.0", "10.20.30", "6.6.6-rc.1", "6.6.6-0", "6.6.6-0a", "6.6.6--x"} {
+		tests = append(tests, npmFileTest{"exact version " + version, lock, v3("node_modules/evil", `"version":"`+version+`"`), evil(version), nil})
+	}
+	for _, name := range []string{"evil@6.6.6||", "u/evil#", "u/evil", "evil#x", "@s/evil@6.6.6||", "@s/evil/x", "@s"} {
+		tests = append(tests,
+			npmFileTest{"name " + name, lock, v3("node_modules/safe", `"name":"`+name+`","version":"1.0.0"`), nil, ErrUnparsable},
+			npmFileTest{"v1 name " + name, lock, v1(name, `"version":"1.0.0"`), nil, ErrUnparsable})
+	}
+	tests = append(tests, npmFileTest{"name in the folder", lock, v3("node_modules/evil@6.6.6||", `"version":"1.0.0"`), nil, ErrUnparsable})
+	runNpmFileTests(t, tests)
+}
+
+// npm 11 and older read an npm-shrinkwrap.json through a link, which the scan
+// doesn't follow. The package-lock.json beside it is then reported, because it may
+// not be what npm installs from.
 func TestInventoryNpmLinkedShrinkwrap(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{

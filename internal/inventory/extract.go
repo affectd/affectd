@@ -123,10 +123,8 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 	if r.err != nil {
 		return ex.namedBy(path), r.err
 	}
-	// A file counts as read only if it was read to its end, or not at all, as
-	// when an npm-shrinkwrap.json takes precedence over the package-lock.json
-	// beside it. A link that was refused may lead to the file that really
-	// counts.
+	// A file counts as read only if it was read to its end, or not at all. A
+	// link that was refused may lead to the file that really counts.
 	if err == nil && (r.n > 0 && !r.eof || fsys.refusedLink) {
 		err = fmt.Errorf("%s: %w", ex.Name(), ErrUnparsable)
 	}
