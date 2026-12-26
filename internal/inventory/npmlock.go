@@ -101,9 +101,9 @@ func checkPackageLock(b []byte) ([]byte, map[lockPackage]bool, error) {
 	err := c.object([]string{"lockfileVersion", "packages", "dependencies"}, func(key string) error {
 		switch key {
 		case "packages":
-			return c.npmEntries(false)
+			return c.npmEntries(c.packagesEntry)
 		case "dependencies":
-			return c.npmEntries(true)
+			return c.npmEntries(c.dependenciesEntry)
 		default:
 			return c.dec.SkipValue()
 		}
@@ -184,12 +184,11 @@ func (c *lockChecker) object(known []string, member func(key string) error) erro
 	return err
 }
 
-// npmEntries checks an object of packages and adds them to c.listed. The keys are
-// names if byName is set, as in "dependencies", and otherwise paths. A version 1
+// npmEntries checks an object of packages, reading each with read. A version 1
 // lockfile nests such an object in each package that has dependencies of its
 // own; in later versions that object holds version ranges, which are strings and
 // aren't packages.
-func (c *lockChecker) npmEntries(byName bool) error {
+func (c *lockChecker) npmEntries(read func(key string) error) error {
 	// Each package is two objects: itself and its dependencies.
 	if c.dec.StackDepth()/2 > maxLockNesting {
 		return errLockfileForm
@@ -202,32 +201,47 @@ func (c *lockChecker) npmEntries(byName bool) error {
 		if key != "" && (path.Clean(key) != key || strings.Contains(key, `\`)) {
 			return errLockfileForm
 		}
-		return c.entry(func() error {
-			p, resolved, link, err := c.npmEntry()
-			if err != nil || key == "" {
-				return err
-			}
-			if link {
-				resolved = "file:" + resolved // as "dependencies" has it
-			}
-			if !byName {
-				c.installs[lockPackage{name: nameFromFolder(key), version: resolved, address: true}] = true
-			}
-			if link {
-				return nil
-			}
-			switch {
-			case byName:
-				p, err = dependency(key, p.version)
-			case isAlias(p.version):
-				err = errLockfileForm // "packages" has the name in a field
-			case p.name == "":
-				p.name = nameFromFolder(key)
-			}
-			c.listed[p] = true
-			return err
-		})
+		return c.entry(func() error { return read(key) })
 	})
+}
+
+// packagesEntry reads the entry of "packages" for the folder key, and adds it to
+// c.installs and, unless it is a link, to c.listed.
+func (c *lockChecker) packagesEntry(key string) error {
+	p, resolved, link, err := c.npmEntry()
+	if err != nil || key == "" {
+		return err
+	}
+	if link {
+		resolved = "file:" + resolved // as "dependencies" has it
+	}
+	name := nameFromFolder(key)
+	c.installs[lockPackage{name: name, version: resolved, address: true}] = true
+	if link {
+		return nil
+	}
+	if isAlias(p.version) {
+		return errLockfileForm // "packages" has the name in a field
+	}
+	if p.name == "" {
+		p.name = name
+	}
+	c.listed[p] = true
+	return nil
+}
+
+// dependenciesEntry reads the entry of "dependencies" for the name key, and adds
+// it to c.listed.
+func (c *lockChecker) dependenciesEntry(key string) error {
+	p, _, link, err := c.npmEntry()
+	if err != nil || key == "" || link {
+		return err
+	}
+	if p, err = dependency(key, p.version); err != nil {
+		return err
+	}
+	c.listed[p] = true
+	return nil
 }
 
 // npmEntry checks one package and returns what it says it is, where it comes
@@ -236,7 +250,7 @@ func (c *lockChecker) npmEntries(byName bool) error {
 func (c *lockChecker) npmEntry() (p lockPackage, resolved string, link bool, err error) {
 	err = c.object([]string{"name", "version", "resolved", "link", "dependencies"}, func(key string) error {
 		if key == "dependencies" {
-			return c.npmEntries(true)
+			return c.npmEntries(c.dependenciesEntry)
 		}
 		if key != "name" && key != "version" && key != "resolved" && key != "link" {
 			return c.dec.SkipValue()
