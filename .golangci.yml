@@ -83,6 +83,14 @@ linters:
         linters: [forbidigo]
       - path: _test\.go
         linters: [forbidigo, gosec, dupl]
+      # protoc-gen-go repeats the same accessors for every message and uses
+      # unsafe on its fast paths. Only those two rules are lifted, and only for
+      # generated files, so forbidigo and the rest of gosec still apply.
+      - path: ^internal/data/datapb/.*\.pb\.go$
+        linters: [dupl]
+      - path: ^internal/data/datapb/.*\.pb\.go$
+        text: "G103"
+        linters: [gosec]
 
 issues:
   # Report every issue, even several on one line, so all of them are fixed in one pass.
@@ -94,3 +102,8 @@ formatters:
   enable:
     - gofmt
     - goimports
+  exclusions:
+    generated: disable
+    # protoc-gen-go groups its imports differently from goimports.
+    paths:
+      - ^internal/data/datapb/.*\.pb\.go$
