@@ -30,8 +30,8 @@ jobs:
           # covers none of it:
           # - gremlins is a development tool that is never linked into
           #   affectd. CC BY-SA 4.0 covers only its documentation.
-          # - go-digest is linked through sigstore-go. CC BY-SA 4.0 covers only
-          #   its README and CONTRIBUTING files.
+          # - go-digest is linked through OSV-SCALIBR and sigstore-go. CC BY-SA
+          #   4.0 covers only its README and CONTRIBUTING files.
           # - relic is used only by tests, through Sigstore's test CA. The
           #   "DCO-1.1" match is its contributor agreement, not a license.
           allow-dependencies-licenses: pkg:golang/github.com/go-gremlins/gremlins, pkg:golang/github.com/opencontainers/go-digest, pkg:golang/github.com/sassoftware/relic/v8

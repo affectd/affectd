@@ -1,0 +1,32 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      safe:
+        specifier: ^1.0.0
+        version: 1.0.0
+
+packages:
+
+  evil-renamed@6.6.6:
+    resolution: {integrity: sha512-FAKE-integrity-0006}
+    name: safe
+    version: 1.0.0
+
+  local-folder@file:vendor/local-folder:
+    resolution: {directory: vendor/local-folder, type: directory}
+
+snapshots:
+
+  evil-renamed@6.6.6: {}
+
+  evil-snapshot@6.6.6:
+    resolution: {integrity: sha512-FAKE-integrity-0007}
+
+  local-folder@file:vendor/local-folder: {}

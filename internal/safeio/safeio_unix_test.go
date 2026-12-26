@@ -5,9 +5,12 @@ package safeio
 
 import (
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -98,5 +101,41 @@ func TestSafeIOSymlinkSwap(t *testing.T) {
 		if err == nil && string(got) != "inside" {
 			t.Fatalf("ReadFile(link) during swaps = %q, want %q or a refusal", got, "inside")
 		}
+	}
+}
+
+// A directory that can't be read is reported to the callback rather than
+// ending the walk, and the error quotes its attacker-written name. Removing
+// the directory once the walk has reached it makes the read fail even when
+// the tests run as root, which permissions alone wouldn't.
+func TestSafeIOWalkDirErrorQuotesName(t *testing.T) {
+	dir := t.TempDir()
+	name := "gone\x1b[31m\nlevel=ERROR"
+	writeFile(t, filepath.Join(dir, name, "a.txt"), "a")
+	writeFile(t, filepath.Join(dir, "z.txt"), "z")
+
+	var failed, after bool
+	err := openRoot(t, dir).WalkDir(t.Context(), func(path string, _ fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			failed = true
+			msg := err.Error()
+			if strings.ContainsAny(msg, "\x1b\n") || !strings.Contains(msg, strconv.Quote(name)) {
+				t.Errorf("error = %q, want it to name the directory as %s", msg, strconv.Quote(name))
+			}
+		case path == name:
+			if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		case path == "z.txt":
+			after = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir error = %v, want the walk to continue past the failure", err)
+	}
+	if !failed || !after {
+		t.Errorf("failure reported = %v, walk continued = %v; want both", failed, after)
 	}
 }

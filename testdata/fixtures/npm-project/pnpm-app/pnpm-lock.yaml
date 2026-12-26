@@ -1,0 +1,31 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@fakescope/pnpm-only':
+        specifier: ^1.0.0
+        version: 1.0.0
+      is-number:
+        specifier: ^7.0.0
+        version: 7.0.0
+
+packages:
+
+  '@fakescope/pnpm-only@1.0.0':
+    resolution: {integrity: sha512-FAKE-integrity-0007}
+
+  is-number@7.0.0:
+    resolution: {integrity: sha512-FAKE-integrity-0008}
+    engines: {node: '>=0.12.0'}
+
+snapshots:
+
+  '@fakescope/pnpm-only@1.0.0': {}
+
+  is-number@7.0.0: {}
