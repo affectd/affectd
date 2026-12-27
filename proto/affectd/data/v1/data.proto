@@ -1,0 +1,104 @@
+// The threat-data file format: a zstd stream of length-delimited messages, one
+// Header followed by Records. Decision 0015 sets the layout, the limits devices
+// enforce and the compatibility rules.
+//
+// Every string in a Record and a Source comes from an upstream source and is
+// attacker-controlled text: anyone can publish a package with a crafted name
+// and get it reported. Display it as plain text and never interpret it.
+syntax = "proto3";
+
+package affectd.data.v1;
+
+option go_package = "github.com/affectd/affectd/internal/data/datapb";
+
+// Header is the first message in the stream.
+message Header {
+  // 1 for this format. A breaking change publishes a new file name instead.
+  uint32 format_major = 1;
+  // Raised for additive changes, which older releases ignore.
+  uint32 format_minor = 2;
+  // Build time in Unix seconds. It orders files and drives the 48-hour
+  // staleness warning.
+  int64 generated_at = 3;
+  // The number of records that follow.
+  uint64 record_count = 4;
+  repeated Source sources = 5;
+}
+
+// Source names an upstream source the builder fetched.
+message Source {
+  // For example "osv" or "cisa-kev". Attacker-controlled text.
+  string name = 1;
+  // When the builder fetched it, in Unix seconds.
+  int64 retrieved_at = 2;
+}
+
+// Kind says what a record reports.
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_MALICIOUS = 1;
+  KIND_EXPLOITED_VULNERABILITY = 2;
+}
+
+// Record is one report about one package.
+message Record {
+  // The authoritative report's ID, such as MAL-2025-1234. Attacker-controlled
+  // text.
+  string id = 1;
+  // Other IDs for the same report, such as its CVE. Attacker-controlled text.
+  repeated string aliases = 2;
+  Kind kind = 3;
+  // The OSV ecosystem name, such as "npm" or "PyPI". Attacker-controlled text.
+  string ecosystem = 4;
+  // The package name as the source publishes it. Attacker-controlled text.
+  string name = 5;
+  // Affected versions in authority order: the first entry decides.
+  repeated Affected affected = 6;
+  repeated Exploitation exploited = 7;
+  // A short description. Attacker-controlled text.
+  string summary = 8;
+  // Unix seconds.
+  int64 published = 9;
+  // Unix seconds; 0 unless the report was withdrawn.
+  int64 withdrawn = 10;
+}
+
+// Affected is one source's view of the affected versions.
+message Affected {
+  // Which source says this. Attacker-controlled text.
+  string source = 1;
+  repeated Range ranges = 2;
+  // Exact affected versions. Attacker-controlled text.
+  repeated string versions = 3;
+}
+
+// RangeType says how a range's versions are compared.
+enum RangeType {
+  RANGE_TYPE_UNSPECIFIED = 0;
+  RANGE_TYPE_SEMVER = 1;
+  RANGE_TYPE_ECOSYSTEM = 2;
+}
+
+// Range is a set of version events, as in OSV.
+message Range {
+  RangeType type = 1;
+  repeated Event events = 2;
+}
+
+// Event is one boundary of a range. Its version is attacker-controlled text.
+message Event {
+  oneof event {
+    string introduced = 1;
+    string fixed = 2;
+    string last_affected = 3;
+    string limit = 4;
+  }
+}
+
+// Exploitation records one source's report of active exploitation.
+message Exploitation {
+  // For example "cisa-kev" or a vendor. Attacker-controlled text.
+  string source = 1;
+  // Unix seconds.
+  int64 reported_at = 2;
+}
