@@ -405,8 +405,8 @@ func readPackages(ctx context.Context, q querier) ([]inventory.Package, error) {
 
 // MCPServers returns the MCP servers of the last scan, in the order they were
 // stored. Several can have the same name and source, as a server is listed once
-// for each package that it names. One whose package has an ecosystem but no name
-// runs a package that isn't known, so it must never be shown as safe.
+// for each package, program or address that it can have. No Package means that a
+// server is safe, not even an empty one: see [inventory.MCPPackage].
 func (s *Store) MCPServers(ctx context.Context) ([]inventory.MCPServer, error) {
 	var servers []inventory.MCPServer
 	err := readRows(ctx, s.db, "SELECT name, command, package_ecosystem, package_name, package_version, url, source, project FROM mcp_server ORDER BY id", func(rows *sql.Rows) error {

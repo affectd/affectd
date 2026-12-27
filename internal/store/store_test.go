@@ -595,20 +595,24 @@ func TestStoreAlteredWhileOpen(t *testing.T) {
 		DROP TABLE scan; DROP TABLE package; DROP TABLE mcp_server; DROP TABLE finding;
 		CREATE TABLE scan (id, root, finished, unread);
 		CREATE TABLE package (id, ecosystem, name, version, locations);
+		CREATE TABLE mcp_server (id, name, command, package_ecosystem, package_name, package_version, url, source, project);
 		CREATE TABLE finding (id, ecosystem, name, version, report, kind, source, sources_disagree, withdrawn);
 		INSERT INTO scan VALUES (1, '', '`+secret+`', 0);
 		INSERT INTO package VALUES (1, '`+secret+`', NULL, '', '');
+		INSERT INTO mcp_server VALUES (1, '`+secret+`', 'npx', NULL, 'a', '1', '', '`+secret+`', '');
 		INSERT INTO finding VALUES (1, 'npm', 'a', '1', 'MAL-1', 'malicious', 'osv', 0, '`+secret+`')`)
 	_, scanErr := s.LastScan(t.Context())
 	_, pkgsErr := s.Packages(t.Context())
-	_, serversErr := s.MCPServers(t.Context()) // its table is gone
+	_, serversErr := s.MCPServers(t.Context())
 	_, findingsErr := s.Findings(t.Context())
 	updateErr := s.UpdateFindings(t.Context(), func([]inventory.Package, []Finding) ([]Finding, error) {
 		t.Error("the matcher ran on a damaged inventory")
 		return nil, nil
 	})
+	execRaw(t, dir, "DROP TABLE mcp_server")
+	_, goneErr := s.MCPServers(t.Context())
 	for name, err := range map[string]error{
-		"LastScan": scanErr, "Packages": pkgsErr, "MCPServers": serversErr, "Findings": findingsErr, "UpdateFindings": updateErr,
+		"LastScan": scanErr, "Packages": pkgsErr, "MCPServers": serversErr, "MCPServers without a table": goneErr, "Findings": findingsErr, "UpdateFindings": updateErr,
 	} {
 		if !errors.Is(err, ErrCorrupt) {
 			t.Errorf("%s = %v, want ErrCorrupt", name, err)
