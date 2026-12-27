@@ -1,0 +1,6 @@
+{
+  "name": "nightly",
+  "publisher": "fakepub",
+  "version": "0.9.0-next.4",
+  "engines": { "vscode": "^1.90.0" }
+}

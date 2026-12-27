@@ -22,6 +22,7 @@ Rules for the macOS app, CI workflows, campaign packs and the API schema are in 
 Not all of these exist yet; this is where each part goes when it's built.
 
 - `cmd/affectd/`: the single binary, both the command-line tool and the background service
+- `cmd/build-data/`: builds the threat-data file in the data repository's workflow; never shipped to users
 - `internal/inventory/`: wraps OSV-SCALIBR; new ecosystems are extractors here, never special cases in matching
 - `internal/match/`: matches the inventory against threat data; deterministic
 - `internal/data/`: downloads and verifies the signed data file

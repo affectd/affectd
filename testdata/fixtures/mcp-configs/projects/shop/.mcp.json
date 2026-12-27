@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "one-line": { "command": "API_KEY=FAKE-inline-key-0000 fake-server --verbose" },
+    "payments": {
+      "type": "http",
+      "url": "${PAYMENTS_URL:-https://payments.example.com}/mcp",
+      "headers": { "Authorization": "Bearer ${PAYMENTS_KEY:-FAKE-default-key-0000}" }
+    },
+    "scripts": {
+      "command": "${CLAUDE_PROJECT_DIR:-.}/tools/mcp.sh",
+      "args": ["serve"]
+    }
+  }
+}
