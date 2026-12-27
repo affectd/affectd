@@ -350,7 +350,8 @@ func (s *Store) ReplaceInventory(ctx context.Context, root string, finished int6
 		if err != nil {
 			return err
 		}
-		for _, m := range result.MCPServers {
+		for i := range result.MCPServers {
+			m := &result.MCPServers[i] // a copy of each would be large
 			if _, err := insert.ExecContext(ctx, m.Name, m.Command, string(m.Package.Ecosystem), m.Package.Name, m.Package.Version, m.URL, m.Source, m.Project); err != nil {
 				return err
 			}
