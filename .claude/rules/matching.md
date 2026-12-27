@@ -17,8 +17,11 @@ Which source wins when sources disagree:
 
 Other invariants:
 
-- Re-matching new threat data runs against the stored inventory and must not touch the disk. That is what keeps retroactive alerts cheap.
+- Re-matching new threat data runs against the stored inventory and must not read any scanned file. The data file is read again. That is what keeps retroactive alerts cheap.
 - Reject a data file that fails the signature or signing-identity check, or that is older than the stored copy. Keep using the last good copy and warn the user once data is more than 48 hours old.
 - Devices only download threat data. No code path may send a device's inventory anywhere.
+- A match reads the data file once and decodes only the reports about installed packages; there is no index (decision 0019). If the file can't be read, return an error, never an empty result.
+- An installed version that isn't known, or that can't be compared, is never "not affected". SCALIBR's comparison puts such versions before every real one, so check for them first.
+- Whoever publishes a package controls how many versions a report lists, and any repository can name thousands. Never compare each installed version with each listed one.
 
-Performance budget, checked by `BenchmarkMatch` and `BenchmarkRematch`: matching 10,000 installed packages against the full index takes under 50 ms on a laptop, and the in-memory index stays under 100 MB.
+Performance budget, checked by `BenchmarkMatch` and `BenchmarkRematch`: matching 10,000 installed packages against 250,000 reports, including reading the data file, takes under 50 ms on a laptop and allocates under 100 MB.

@@ -44,14 +44,29 @@ const (
 	PyPI Ecosystem = "PyPI"
 )
 
-// normalize returns the one spelling of a package's name that the ecosystem's
+// Normalize returns the one spelling of a package's name that the ecosystem's
 // registry treats as equal to name. PyPI ignores case and doesn't tell "-",
 // "_" and "." apart; npm names are exact.
-func (e Ecosystem) normalize(name string) string {
-	if e == PyPI {
+func (e Ecosystem) Normalize(name string) string {
+	if e == PyPI && !normalizedPyPI(name) {
 		return pypipurl.MakePackageURL(name, "").Name
 	}
 	return name
+}
+
+// normalizedPyPI reports whether name is surely normalised already. Most names in
+// the threat data are, and normalising one takes a regular expression, which is
+// most of the time that matching takes otherwise.
+func normalizedPyPI(name string) bool {
+	for i := range len(name) {
+		switch c := name[i]; {
+		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		case c == '-' && i > 0 && name[i-1] != '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Package is one installed version of a package.

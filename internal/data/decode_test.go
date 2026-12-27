@@ -372,6 +372,98 @@ func TestDataReadHeader(t *testing.T) {
 	}
 }
 
+func TestReadWanted(t *testing.T) {
+	recs := []*datapb.Record{datatest.Record("npm", "a"), datatest.Record("PyPI", "a"), datatest.Record("npm", "b"), datatest.Record("npm", "a")}
+	recs[3].Id = "MAL-second"
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	write := func(file []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(ecosystem, name string) (*datapb.Header, []string, error) {
+		var ids []string
+		h, err := ReadWanted(t.Context(), dir, func(e, n []byte) bool {
+			return string(e) == ecosystem && string(n) == name
+		}, func(r *datapb.Record) error {
+			ids = append(ids, r.GetEcosystem()+" "+r.GetName()+" "+r.GetId())
+			return nil
+		})
+		return h, ids, err
+	}
+
+	if _, _, err := read("npm", "a"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without a file: %v, want fs.ErrNotExist", err)
+	}
+	file := datatest.Encode(t, header(4), recs...)
+	write(file)
+	h, ids, err := read("npm", "a")
+	if want := []string{"npm a " + recs[0].GetId(), "npm a MAL-second"}; err != nil || h.GetRecordCount() != 4 || !slices.Equal(ids, want) {
+		t.Errorf("npm a = %v, %q, %v; want %q", h, ids, err, want)
+	}
+	if h, ids, err := read("npm", "none"); err != nil || h.GetRecordCount() != 4 || ids != nil {
+		t.Errorf("npm none = %v, %q, %v; want no records", h, ids, err)
+	}
+
+	invalid := datatest.Record("npm", "a")
+	invalid.Id = ""
+	nameless := datatest.Record("npm", "")
+	for name, file := range map[string][]byte{
+		"cut short":                    file[:len(file)-1],
+		"fewer records than counted":   datatest.Compress(t, datatest.Stream(t, header(3), recs[1], recs[2])),
+		"more records than counted":    datatest.Compress(t, datatest.Stream(t, header(1), recs[1], recs[2])),
+		"a wanted record is invalid":   datatest.Compress(t, datatest.Stream(t, header(1), invalid)),
+		"a record without a name":      datatest.Compress(t, datatest.Stream(t, header(1), nameless)),
+		"a record that isn't one":      datatest.Compress(t, append(datatest.Stream(t, header(1)), 1, 0xff)),
+		"a record that is cut short":   datatest.Compress(t, append(datatest.Stream(t, header(1)), 9, 0)),
+		"a record over the size limit": datatest.Compress(t, append(datatest.Stream(t, header(1)), protowire.AppendVarint(nil, maxMessage+1)...)),
+	} {
+		write(file)
+		if _, _, err := read("npm", "a"); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: %v, want ErrInvalid", name, err)
+		}
+	}
+}
+
+// FuzzReadWanted checks that reading only some records gives what reading all of
+// them and choosing afterwards does.
+func FuzzReadWanted(f *testing.F) {
+	twice := protowire.AppendString(protowire.AppendTag(nil, nameField, protowire.BytesType), "a")
+	f.Add(datatest.Stream(f, header(3), datatest.Record("npm", "a"), datatest.Record("npm", "b"), datatest.Record("PyPI", "a")))
+	rec, err := proto.Marshal(datatest.Record("npm", "b"))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(append(datatest.Stream(f, header(1)), protowire.AppendBytes(nil, append(rec, twice...))...))
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		read := func(wanted func(ecosystem, name []byte) bool) ([]string, error) {
+			var recs []string
+			_, err := decodeStream(t.Context(), bytes.NewReader(raw), wanted, func(r *datapb.Record) error {
+				if r.GetName() == "a" {
+					b, err := proto.MarshalOptions{Deterministic: true}.Marshal(r)
+					recs = append(recs, string(b))
+					return err
+				}
+				if wanted != nil {
+					t.Errorf("got a record about %q", r.GetName())
+				}
+				return nil
+			})
+			return recs, err
+		}
+		want, err := read(nil)
+		if err != nil {
+			return // ReadWanted may accept it, because it checks less
+		}
+		got, err := read(func(_, name []byte) bool { return string(name) == "a" })
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("got %q, %v; want %q", got, err, want)
+		}
+	})
+}
+
 // FuzzDataDecode feeds compressed input. A refusal must be ErrInvalid with
 // printable text; whatever is accepted must be a version 1 file whose records
 // have the required fields, fit the message limit and are of known kinds.
@@ -397,7 +489,7 @@ func FuzzDataStream(f *testing.F) {
 	f.Add(datatest.Stream(f, &datapb.Header{FormatMajor: 1, Sources: []*datapb.Source{{Name: "osv"}}}))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		checkAccepted(t, func(ctx context.Context, each func(*datapb.Record) error) (*datapb.Header, error) {
-			return decodeStream(ctx, bytes.NewReader(raw), each)
+			return decodeStream(ctx, bytes.NewReader(raw), nil, each)
 		})
 	})
 }

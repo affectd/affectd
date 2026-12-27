@@ -53,7 +53,7 @@ func (ex ecosystemExtractor) namedBy(path string) []Package {
 	if name == "" {
 		return nil
 	}
-	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version}}
+	return []Package{{Ecosystem: ex.ecosystem, Name: ex.ecosystem.Normalize(name), Version: version}}
 }
 
 // fileAPI describes a walked file to an extractor's FileRequired. All the
@@ -145,7 +145,7 @@ func extract(ctx context.Context, root *safeio.Root, ex ecosystemExtractor, path
 			version = cleanVersion(version)
 		}
 		if name != "" {
-			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: ex.ecosystem.normalize(name), Version: version})
+			pkgs = append(pkgs, Package{Ecosystem: ex.ecosystem, Name: ex.ecosystem.Normalize(name), Version: version})
 		}
 	}
 	return pkgs, err

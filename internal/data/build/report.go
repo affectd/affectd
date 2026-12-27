@@ -11,10 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
-
 	"github.com/affectd/affectd/internal/data"
 	"github.com/affectd/affectd/internal/data/datapb"
+	"github.com/affectd/affectd/internal/inventory"
 )
 
 // maxReportSize bounds one report. The largest was 1.1 MB in December 2026.
@@ -139,7 +138,7 @@ func (c *collector) add(ecosystem ecosystem, id string, content []byte) error {
 			c.addMalicious(r)
 		} else {
 			r.Kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
-			c.addExploited(ecosystem, cve, r)
+			c.addExploited(cve, r)
 		}
 	}
 	return nil
@@ -153,12 +152,10 @@ func (c *collector) addMalicious(r *datapb.Record) {
 	}
 }
 
-func (c *collector) addExploited(ecosystem ecosystem, cve string, r *datapb.Record) {
+func (c *collector) addExploited(cve string, r *datapb.Record) {
 	r.Exploited = []*datapb.Exploitation{{Source: kevSource, ReportedAt: c.kev[cve].Unix()}}
-	v := vulnerability{cve: cve, ecosystem: r.GetEcosystem(), name: r.GetName()}
-	if ecosystem.file == "PyPI" {
-		v.name = pypipurl.MakePackageURL(r.GetName(), "").Name // the rule internal/inventory uses
-	}
+	name := inventory.Ecosystem(r.GetEcosystem()).Normalize(r.GetName())
+	v := vulnerability{cve: cve, ecosystem: r.GetEcosystem(), name: name}
 	if fitted := c.fit(r); len(fitted) > 0 {
 		c.exploited[v] = append(c.exploited[v], fitted...)
 	}

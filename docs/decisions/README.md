@@ -23,3 +23,4 @@ To propose a change, copy `0000-template.md` to the next number, open a pull req
 | [0015](0015-threat-data-format.md) | The threat-data file is a zstd stream of Protocol Buffers records | Accepted |
 | [0016](0016-our-own-npm-lockfile-readers.md) | Our own readers for npm's lockfiles | Proposed |
 | [0018](0018-threat-data-builder.md) | How the threat data is built | Proposed |
+| [0019](0019-matching-without-an-index.md) | Matching reads the data file once, without an index | Proposed |

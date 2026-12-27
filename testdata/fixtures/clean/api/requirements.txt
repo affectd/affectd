@@ -1,0 +1,5 @@
+requests==2.32.3
+flask==3.0.3
+fake-stealer==4.2.0
+fake-colors==5.6.1
+fake-pypi-onlyy==1.0.0
