@@ -266,6 +266,3 @@ func (r *yarnReader) readResolution(e *yarnEntry) (names []string) {
 	}
 	return names
 }
-
-// npmName matches the names that npm allows.
-var npmName = regexp.MustCompile(`^(@[\w.~!*'()-]+/)?[\w.~!*'()-]+$`)

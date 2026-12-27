@@ -23,7 +23,7 @@ affectd reads these three formats itself. SCALIBR's extractors still choose the 
 ## Consequences
 
 - A `package-lock.json` can list about 8,000 packages, as npm writes them, before it is refused.
-- The `package-lock.json` reader still trusts some fields that npm can read in another way, and skips a `package-lock.json` beside an `npm-shrinkwrap.json`, which npm 12 no longer reads. SCALIBR's extractor does the same. Closing these gaps is now up to us, and comes next.
+- The rules for what npm installs from a `package-lock.json` are now ours to follow. npm 11 and older read an `npm-shrinkwrap.json` in place of a `package-lock.json`, and npm 12 ignores it, so affectd reads both and can list a package that isn't installed.
 - We maintain three readers, and must update them when a package manager changes its format. Until then, a new format gives an error, possibly with a partial list.
 - A large `bun.lock` is still refused.
 
