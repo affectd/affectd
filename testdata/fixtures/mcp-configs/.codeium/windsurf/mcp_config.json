@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "disabled-one": {
+      "command": "docker",
+      "args": ["run", "-i", "--pull=never", "-e", "SERVICE_KEY=FAKE-docker-key-0000", "fake-image"],
+      "disabled": true
+    },
+    "search": {
+      "serverUrl": "https://search.example.com/mcp",
+      "headers": { "X-Api-Key": "FAKE-header-key-0000" }
+    }
+  }
+}
