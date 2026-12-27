@@ -14,7 +14,7 @@ F09 finds the installed packages that the threat data reports. [0015](0015-threa
 
 **Many versions.** Whoever publishes a malicious package decides how many versions a report lists, and one cloned repository can name tens of thousands. So each report is turned into a sorted list of the points where being affected starts and stops, and each installed version is looked up in it with a binary search. Comparing every pair could keep a core busy for half an hour.
 
-**Unknown versions.** Some packages have no known version, such as those installed from Git, and some versions can't be compared. That includes npm versions such as `1.0.0--1`, which `semantic` orders differently than npm, and versions over 256 characters, npm's limit, which it can take many seconds to parse. If every version is malicious, that is reported as certain. Otherwise the finding says that it can't be told whether this version is malicious, and the user has to check.
+**Unknown versions.** Some packages have no known version, such as those installed from Git, and some versions can't be compared. That includes npm versions such as `1.0.0--1`, which `semantic` orders differently than npm. If every version is malicious, that is reported as certain. Otherwise the finding says that it can't be told whether this version is malicious, and the user has to check.
 
 **Sources.** One source that lists the version is enough. If another one doesn't, the finding says that they disagree. A withdrawn report gives no finding.
 

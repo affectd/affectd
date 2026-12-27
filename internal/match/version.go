@@ -37,16 +37,10 @@ var (
 	lowestPyPI, _ = semantic.ParsePyPIVersion("0.dev0")
 )
 
-// maxVersionLen is the longest version that npm allows and the data file can
-// hold. SCALIBR takes seconds to parse one of a megabyte, which a lockfile can
-// have.
-const maxVersionLen = 256
-
+// newVersion parses text, which internal/inventory and internal/data limit to 256
+// characters.
 func newVersion(ecosystem inventory.Ecosystem, text string) *version {
 	v := &version{text: text}
-	if len(text) > maxVersionLen {
-		return v
-	}
 	switch ecosystem {
 	case inventory.NPM:
 		if npmVersion.MatchString(text) && !negativePart.MatchString(text) {
