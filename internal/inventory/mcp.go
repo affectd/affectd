@@ -418,8 +418,8 @@ func (p *mcpParser) commandServers(server *MCPServer, e *mcpEntry) ([]MCPServer,
 	for _, line := range mcpPrograms(e.command) {
 		s := *server
 		s.Command = line.program
-		args := slices.Concat(commandWords(line.rest), e.args)
-		for i, pkg := range launchedPackages(line.program, args, e.known) {
+		program, args := line.launcher(e.args)
+		for i, pkg := range launchedPackages(program, args, e.known) {
 			if i > 0 {
 				// Without this, a small file could give millions of long entries.
 				if err := cmp.Or(p.countServer(), p.countText(len(s.Name)+len(s.Command))); err != nil {
@@ -693,6 +693,25 @@ func ignoredAroundURL(r rune) bool { return r <= ' ' }
 // mcpProgram is the program in a configuration's command, as it is recorded, and
 // what comes after it, which isn't.
 type mcpProgram struct{ program, rest string }
+
+// launcher returns the program and arguments to look for a launcher in. A space
+// after a folder can be in its name or be where the arguments start. In both
+// cases, program ends in leftOut, so the launcher's package is unknown.
+func (p mcpProgram) launcher(args []string) (program string, all []string) {
+	words := commandWords(p.rest)
+	if len(words) == 0 {
+		return p.program, args
+	}
+	whole := strings.TrimSuffix(p.program, leftOut) + strings.TrimRight(p.rest, "\"' ")
+	if name, _ := launcherName(whole); launchers[name] != nil && absoluteProgram.MatchString(whole) {
+		return whole + leftOut, args
+	}
+	all = slices.Concat(words, args)
+	if len(all) > maxMCPArgs {
+		all = append(all[:maxMCPArgs], leftOut)
+	}
+	return p.program, all
+}
 
 // mcpPrograms returns the program in a configuration's command, once for each
 // way to read it, or nothing if the command is blank. The command is normally

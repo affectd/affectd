@@ -44,6 +44,9 @@ type launcher struct {
 	// runWords are what the arguments have to start with to run a package, if the
 	// program does other things too: the ways to write each word.
 	runWords [][]string
+	// splitsValues is whether the program reads "--yes=exec" as two arguments if
+	// the option has no value.
+	splitsValues bool
 	// named are the options whose value is a package to download. The program to
 	// run then has an argument of its own.
 	named      []string
@@ -86,7 +89,7 @@ var launchers = map[string]*launcher{
 		parse: parseImage,
 	},
 	// npm completes "exe", because no other command starts with it.
-	"npm":  {ecosystem: NPM, runWords: [][]string{{"exec", "exe", "x"}}},
+	"npm":  {ecosystem: NPM, runWords: [][]string{{"exec", "exe", "x"}}, splitsValues: true},
 	"bunx": {ecosystem: NPM},
 	"bun":  {ecosystem: NPM, runWords: [][]string{{"x"}}},
 	"uv":   {ecosystem: PyPI, runWords: [][]string{{"tool"}, {"run", "uvx"}}},
@@ -144,7 +147,7 @@ func (l *launcher) pkg(spec string) MCPPackage {
 // does something else with these arguments.
 func findLauncher(name string, args []string) *launcher {
 	l := launchers[name]
-	if l == nil || !mayStart(args, l.runWords) {
+	if l == nil || !l.mayStart(args, l.runWords) {
 		return nil
 	}
 	return l
@@ -154,11 +157,11 @@ func findLauncher(name string, args []string) *launcher {
 // in it. With a "/", it would be a file.
 var variableWord = regexp.MustCompile(`^[a-z]*(?:\$\{[^/\\]*\}|%[^/\\]*%)[a-z]*$`)
 
-// mayStart reports whether args can start with words. Options can come before each
+// mayStart reports whether args can start with words, some of l's. Options can come before each
 // of them. Which options take a value isn't known, so a word after one can be its
 // value or not. A variable there is taken for a value, as in "npm --prefix
 // ${CLAUDE_PLUGIN_ROOT} start", which plugins often have.
-func mayStart(args []string, words [][]string) bool {
+func (l *launcher) mayStart(args []string, words [][]string) bool {
 	if len(words) == 0 {
 		return true
 	}
@@ -171,12 +174,11 @@ func mayStart(args []string, words [][]string) bool {
 		case arg == "":
 			// More than one space between two words.
 		case strings.HasPrefix(option, "-"):
-			// npm takes the value of an option that has none for the next argument.
-			if inline && slices.Contains(words[0], value) && mayStart(args[i+1:], words[1:]) {
+			if inline && l.splitsValues && slices.Contains(words[0], value) && l.mayStart(args[i+1:], words[1:]) {
 				return true
 			}
 			mayBeValue = !inline && arg != "--"
-		case slices.Contains(words[0], arg) && mayStart(args[i+1:], words[1:]):
+		case slices.Contains(words[0], arg) && l.mayStart(args[i+1:], words[1:]):
 			return true
 		case mayBeValue:
 			mayBeValue = false
