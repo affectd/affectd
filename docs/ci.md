@@ -16,7 +16,7 @@ affectd's pipeline is held to a higher standard than most projects, because a se
 | `verify-release.yml` | Every published release | Downloads the release and verifies checksums, signature and provenance the way a user would. |
 | `data-watch.yml` | Every three hours | Checks the threat data is recent and correctly signed; opens one issue if not. |
 
-`docs/ci/data-build.yml` is the template for the data repository's hourly build.
+`docs/ci/data-build.yml` is the template for the data repository's hourly build, which runs `cmd/build-data` from this repository ([decision 0018](decisions/0018-threat-data-builder.md)).
 
 ## Hardening applied to every workflow
 
