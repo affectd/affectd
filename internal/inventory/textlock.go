@@ -14,11 +14,6 @@ import (
 // entry that the package manager can see starts on a line that is either in that
 // form or reported with ErrIncomplete.
 
-// maxTextLockEntries is how many entries a yarn.lock or pnpm-lock.yaml may have.
-// Each keeps a package in memory, and the size limits alone would allow hundreds
-// of thousands.
-const maxTextLockEntries = 20000
-
 // readLines calls read for each line of r, without its line break, until read
 // returns an error. It refuses line breaks other than "\n" and "\r\n". Package
 // managers don't write them, but some end a line there, and would see lines that
