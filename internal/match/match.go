@@ -13,7 +13,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -53,23 +52,39 @@ func Malicious(ctx context.Context, dir string, installed []inventory.Package) (
 	for _, p := range installed {
 		byName.add(p)
 	}
-	verdicts := map[subject][]verdict{}
+	reports := map[reportKey]*packageReport{}
 	_, err := data.ReadWanted(ctx, dir, byName.wanted, func(r *datapb.Record) error {
 		if r.GetKind() != datapb.Kind_KIND_MALICIOUS || r.GetWithdrawn() != 0 {
 			return nil
 		}
-		return byName.judge(ctx, r, verdicts)
+		ecosystem := inventory.Ecosystem(r.GetEcosystem())
+		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId()}
+		if reports[key] == nil {
+			reports[key] = &packageReport{}
+		}
+		reports[key].add(ecosystem, r)
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("match: %w", err)
 	}
 	var findings []Finding
-	for _, s := range slices.SortedFunc(maps.Keys(verdicts), subject.compare) {
-		if f, ok := s.finding(verdicts[s]); ok {
-			findings = append(findings, f)
+	for key, r := range reports {
+		found, err := r.findings(ctx, key, byName[key.ecosystem][key.name])
+		if err != nil {
+			return nil, fmt.Errorf("match: %w", err)
 		}
+		findings = append(findings, found...)
 	}
-	return findings, nil
+	slices.SortFunc(findings, func(f, g Finding) int {
+		return cmp.Or(
+			cmp.Compare(f.Ecosystem, g.Ecosystem),
+			strings.Compare(f.Name, g.Name),
+			strings.Compare(f.Version, g.Version),
+			strings.Compare(f.Report, g.Report),
+		)
+	})
+	return slices.Compact(findings), nil // a package can be installed in several places
 }
 
 // installedVersions holds the installed versions of each package by its name.
@@ -93,82 +108,76 @@ func (i installedVersions) wanted(ecosystem, name []byte) bool {
 	return i[e][e.Normalize(string(name))] != nil
 }
 
-// judge adds to verdicts what r says about each installed version of its package.
-func (i installedVersions) judge(ctx context.Context, r *datapb.Record, verdicts map[subject][]verdict) error {
-	ecosystem := inventory.Ecosystem(r.GetEcosystem())
-	name := ecosystem.Normalize(r.GetName())
-	listed := make([]versionSet, len(r.GetAffected()))
-	for n, a := range r.GetAffected() {
-		listed[n] = newVersionSet(ecosystem, a)
+// reportKey is what the records of one report have in common. A report with too
+// many versions for one record is several.
+type reportKey struct {
+	ecosystem inventory.Ecosystem
+	name, id  string
+}
+
+// packageReport is what the data file says about a package under one ID.
+type packageReport struct {
+	sources []*source // in the order of the data file
+}
+
+type source struct {
+	name   string
+	listed versionSet
+}
+
+func (r *packageReport) add(ecosystem inventory.Ecosystem, rec *datapb.Record) {
+	for _, a := range rec.GetAffected() {
+		i := slices.IndexFunc(r.sources, func(s *source) bool { return s.name == a.GetSource() })
+		if i < 0 {
+			i = len(r.sources)
+			r.sources = append(r.sources, &source{name: a.GetSource()})
+		}
+		r.sources[i].listed.add(ecosystem, a)
 	}
-	versions := i[ecosystem][name]
-	for n, v := range versions {
+}
+
+// findings returns a finding for each of the installed versions that a source
+// lists or may list. It parses those that aren't yet.
+func (r *packageReport) findings(ctx context.Context, key reportKey, installed []installedVersion) ([]Finding, error) {
+	for _, s := range r.sources {
+		s.listed.finish()
+	}
+	var findings []Finding
+	for i := range installed {
 		// A lockfile can name tens of thousands of versions.
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
+		v := &installed[i]
 		if v.parsed == nil {
-			v.parsed = newVersion(ecosystem, v.text)
-			versions[n] = v // for the next report
+			v.parsed = newVersion(key.ecosystem, v.text)
 		}
-		s := subject{ecosystem, name, v.text, r.GetId()}
-		for n, a := range r.GetAffected() {
-			verdicts[s] = addVerdict(verdicts[s], a.GetSource(), listed[n].answer(v.parsed))
-		}
-	}
-	return nil
-}
-
-// subject is what a finding is about: an installed version and a report.
-type subject struct {
-	ecosystem             inventory.Ecosystem
-	name, version, report string
-}
-
-func (s subject) compare(t subject) int {
-	return cmp.Or(
-		cmp.Compare(s.ecosystem, t.ecosystem),
-		strings.Compare(s.name, t.name),
-		strings.Compare(s.version, t.version),
-		strings.Compare(s.report, t.report),
-	)
-}
-
-// verdict is what one source in a report says about one version.
-type verdict struct {
-	source string
-	answer answer
-}
-
-// addVerdict adds what one part of a report says. A report with too many versions
-// for one record is several with the same ID, so a source that has a verdict
-// already may list the version only in this part.
-func addVerdict(all []verdict, source string, a answer) []verdict {
-	for i := range all {
-		if all[i].source == source {
-			all[i].answer = max(all[i].answer, a)
-			return all
+		if worst, by, disagree := r.judge(v.parsed); worst != unaffected {
+			findings = append(findings, Finding{
+				Ecosystem:       key.ecosystem,
+				Name:            key.name,
+				Version:         v.text,
+				Report:          key.id,
+				Source:          by,
+				VersionUnclear:  worst == unclear,
+				SourcesDisagree: disagree,
+			})
 		}
 	}
-	return append(all, verdict{source, a})
+	return findings, nil
 }
 
-// finding returns the finding that the verdicts give, if any. One source is
-// enough: if others say something else, the finding has a note, and is never
-// dropped.
-func (s subject) finding(verdicts []verdict) (Finding, bool) {
-	byAnswer := func(a, b verdict) int { return cmp.Compare(a.answer, b.answer) }
-	worst := slices.MaxFunc(verdicts, byAnswer) // the first of several
-	if worst.answer == unaffected {
-		return Finding{}, false
+// judge returns the worst answer about v and the first source that gives it. One
+// source is enough: if another doesn't list v, they disagree, which is a note and
+// never a reason to drop the finding.
+func (r *packageReport) judge(v *version) (worst answer, by string, disagree bool) {
+	best := affected
+	for _, s := range r.sources {
+		a := s.listed.answer(v)
+		if a > worst {
+			worst, by = a, s.name
+		}
+		best = min(best, a)
 	}
-	return Finding{
-		Ecosystem:       s.ecosystem,
-		Name:            s.name,
-		Version:         s.version,
-		Report:          s.report,
-		Source:          worst.source,
-		VersionUnclear:  worst.answer == unclear,
-		SourcesDisagree: slices.MinFunc(verdicts, byAnswer).answer == unaffected,
-	}, true
+	return worst, by, best == unaffected
 }

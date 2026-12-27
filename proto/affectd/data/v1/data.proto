@@ -52,7 +52,8 @@ message Record {
   string ecosystem = 4;
   // The package name as the source publishes it. Attacker-controlled text.
   string name = 5;
-  // Affected versions in authority order: the first entry decides.
+  // Affected versions in authority order. One entry that lists a version is
+  // enough.
   repeated Affected affected = 6;
   repeated Exploitation exploited = 7;
   // A short description. Attacker-controlled text.
