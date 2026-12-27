@@ -70,6 +70,8 @@ func TestLaunchedPackage(t *testing.T) {
 		{"npx", "-p|server-files|--registry=https://a.example|x", unknownNPM},
 		{"npx", "-p|server-files|${X:---package=other}|server-files", unknownNPM},
 		{"npx", "-p|server-files||x", unknownNPM},
+		{"npx", "-p|server-files|%X%|x", unknownNPM},
+		{"npx", "-p|server-files|-p|" + leftOut, unknownNPM}, // so there can be more options
 		{"npx", "-p", unknownNPM},
 		{"npx", "server-files@npm:other@1.0.0", unknownNPM},
 		{"npx", "user/repository", unknownNPM},
@@ -232,36 +234,58 @@ func TestLaunchedPackage(t *testing.T) {
 		{"cmd", `/c|npm|--prefix|C:\a b|exec|server-files`, unknownNPM},
 		{"cmd", `/c|npm|--prefix|C:\a (b)|exec|server-files`, unknownNPM},
 		{"cmd", "/d|/s|/c|cd x && npm exec server-files", unknownNPM},
+		// cmd can get these with quotes around the words or without.
+		{"cmd", "/c|npm|exec server-files", unknownNPM},
+		{"cmd", "/c|npm|-y exec server-files", unknownNPM},
+		{"cmd", "/c|npm  exec server-files", unknownNPM},
+		{"cmd", `/c|npm|--prefix=C:\Program Files\x|exec|server-files`, unknownNPM},
+		{"cmd", `/c|uv|--directory=C:\Program Files\x|tool|run|server-files`, MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|npm|${COMMAND:-exec}|server-files", unknownNPM},
+		{"cmd", "/c|npm|%COMMAND%|server-files", unknownNPM},
+		{"cmd", "/c|npm|" + strings.Repeat("-s|", maxMCPArgs) + leftOut, unknownNPM},
+		{"cmd", "/c|uv|tool run server-files", MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|npm|-s|" + strings.Repeat("-s ", maxMCPArgs) + "exec server-files", unknownNPM},
 		// An option can come before the command, and may have a value.
 		{"npm", "--yes|exec|server-files", unknownNPM},
 		{"npm", "--prefix|/x|-s|exec|server-files", unknownNPM},
 		{"npm", "--prefix=/x|exec|server-files", unknownNPM},
 		{"npm", "--prefix|exec|exec|server-files", unknownNPM},
 		{"npm", "--|exec|server-files", unknownNPM},
+		// --yes takes no value, so npm goes on with it as the next argument.
+		{"npm", "--yes=exec|server-files", unknownNPM},
 		{"uv", "--directory|/x|tool|-q|run|server-files", MCPPackage{Ecosystem: PyPI}},
 		{"uv", "--directory|tool|tool|run|server-files", MCPPackage{Ecosystem: PyPI}},
 		// "run" can be the value or the command.
 		{"npm", "--yes|run|exec", unknownNPM},
 		// The command can be in a variable, or after the arguments that are read.
 		{"npm", "${COMMAND:-exec}|server-files", unknownNPM},
+		{"npm", "${A:-${B:-exec}}|server-files", unknownNPM},
+		{"npm", "e${X:-xec}|server-files", unknownNPM},
+		{"uv", "tool${X}|run|server-files", MCPPackage{Ecosystem: PyPI}},
 		{"npm", strings.Repeat("-s|", maxMCPArgs) + leftOut, unknownNPM},
 		// These don't run a package from the registry.
 		{"npm", "", MCPPackage{}},
 		{"npm", "start", MCPPackage{}},
 		{"npm", "run|exec", MCPPackage{}},
 		{"npm", "run|--silent|exec", MCPPackage{}},
+		{"npm", "--|run|exec", MCPPackage{}},
 		{"npm", "--prefix|${CLAUDE_PLUGIN_ROOT}|run|exec", MCPPackage{}},
 		{"npm", "--prefix=/x|run|exec", MCPPackage{}},
 		{"npm", "explore|x", MCPPackage{}},
 		{"npm", "--yes", MCPPackage{}},
 		{"bun", "run|x", MCPPackage{}},
 		{"bun", "x.js", MCPPackage{}},
+		{"bun", "${CLAUDE_PLUGIN_ROOT}/x", MCPPackage{}},
 		{"uv", "run|server.py", MCPPackage{}},
 		{"uv", "--directory|/x|run|tool|run", MCPPackage{}},
 		{"uv", "tool|install|run", MCPPackage{}},
 		{"uv", "tool", MCPPackage{}},
 		{"cmd", "/c|npm|run|exec", MCPPackage{}},
+		{"cmd", "/c|npm|run|a exec", MCPPackage{}},
+		{"cmd", "/c|npm|run a|exec", MCPPackage{}},
 		{"cmd", "/c|npm run start", MCPPackage{}},
+		{"cmd", "/c|npm|run start", MCPPackage{}},
+		{"cmd", "/c|npm|--prefix|${CLAUDE_PLUGIN_ROOT}|start", MCPPackage{}},
 		{"cmd", `/c|cd C:\x && npm start`, MCPPackage{}},
 		{"cmd", "/c|uv|run|server.py", MCPPackage{}},
 
@@ -392,13 +416,22 @@ func TestInventoryMCPCommandLine(t *testing.T) {
 	const file = ".cursor/mcp.json"
 	tests := []struct {
 		command, args string
-		want          string
+		want          string // the last one, if there are two ways to read it
 		pkg           MCPPackage
 	}{
 		{"npx -y server-files", "", "npx…", unknownNPM},
 		{"npm exec server-files", "", "npm…", unknownNPM},
 		{"npm --yes", `"exec","server-files"`, "npm…", unknownNPM},
 		{"'C:/Program Files/nodejs/npm.cmd' exec server-files", "", "C:/Program Files/nodejs/npm.cmd…", unknownNPM},
+		{"npm --prefix 'C:/a b' exec server-files", "", "npm…", unknownNPM},
+		{"npm 'exec' server-files", "", "npm…", unknownNPM},
+		{"${NPM:-npm} exec server-files", "", "npm…", unknownNPM},
+		{"${NPM:-npm exec} server-files", "", "npm…", unknownNPM},
+		{"${UV:-uv} tool run server-files", "", "uv…", MCPPackage{Ecosystem: PyPI}},
+		{"npm" + strings.Repeat(" -s", maxMCPArgs+1) + " exec server-files", "", "npm…", unknownNPM},
+		{"${NPM:-npm} --yes", `"exec","server-files"`, "npm…", unknownNPM},
+		{"${npm:-npm exec server-files}", "", "npm…", unknownNPM},
+		{"C:/${X:-x}/npm.cmd exec server-files", "", "C:/${X}/npm.cmd…", unknownNPM},
 		{"uv tool run server-files", "", "uv…", MCPPackage{Ecosystem: PyPI}},
 		{"cmd /c npx server-files", "", "cmd…", unknownNPM},
 		{"npm run exec", "", "npm…", MCPPackage{}},
@@ -407,9 +440,16 @@ func TestInventoryMCPCommandLine(t *testing.T) {
 	}
 	for _, tt := range tests {
 		res := scanFile(t, file, `{"mcpServers":{"s":{"command":"`+tt.command+`","args":[`+tt.args+`]}}}`)
-		if want := (MCPServer{Name: "s", Command: tt.want, Package: tt.pkg, Source: file}); !slices.Contains(res.MCPServers, want) {
-			t.Errorf("%s: got %+v, want %+v", tt.command, res.MCPServers, want)
+		want := []MCPServer{{Name: "s", Command: tt.want, Package: tt.pkg, Source: file}}
+		if variable, after, ok := strings.Cut(tt.command, ":-"); ok && strings.HasPrefix(variable, "$") {
+			variable += "}"
+			if !strings.HasSuffix(after, "}") {
+				variable += leftOut
+			}
+			want = slices.Insert(want, 0, MCPServer{Name: "s", Command: variable, Source: file})
 		}
+		assertServers(t, res.MCPServers, want)
+		assertOneError(t, res, file, nil)
 	}
 }
 

@@ -22,8 +22,8 @@ import (
 type MCPPackage struct {
 	// Ecosystem is where the launcher gets its packages. It is empty if the
 	// command isn't a launcher that affectd knows. If Ecosystem is set and Name
-	// is empty, a package runs, but it is unknown which. For Windows' cmd, a
-	// launcher's name anywhere in its arguments is enough for that.
+	// is empty, a package runs or may run, but it is unknown which. For Windows'
+	// cmd, a launcher's name anywhere in its arguments is enough for that.
 	Ecosystem Ecosystem
 	// Name is normalised like [Package.Name]. A Docker image's name is the short
 	// form that Docker prints, without "docker.io/" and "library/".
@@ -41,9 +41,9 @@ type MCPPackage struct {
 // as its value.
 type launcher struct {
 	ecosystem Ecosystem
-	// command is what the program has to be told to run a package, if it does
-	// other things too: the ways to write each word of it.
-	command [][]string
+	// runWords are what the arguments have to start with to run a package, if the
+	// program does other things too: the ways to write each word.
+	runWords [][]string
 	// named are the options whose value is a package to download. The program to
 	// run then has an argument of its own.
 	named      []string
@@ -85,11 +85,11 @@ var launchers = map[string]*launcher{
 		},
 		parse: parseImage,
 	},
-	// npm also takes the start of a command that no other one has.
-	"npm":  {ecosystem: NPM, command: [][]string{{"exec", "exe", "x"}}},
+	// npm completes "exe", because no other command starts with it.
+	"npm":  {ecosystem: NPM, runWords: [][]string{{"exec", "exe", "x"}}},
 	"bunx": {ecosystem: NPM},
-	"bun":  {ecosystem: NPM, command: [][]string{{"x"}}},
-	"uv":   {ecosystem: PyPI, command: [][]string{{"tool"}, {"run", "uvx"}}},
+	"bun":  {ecosystem: NPM, runWords: [][]string{{"x"}}},
+	"uv":   {ecosystem: PyPI, runWords: [][]string{{"tool"}, {"run", "uvx"}}},
 }
 
 // maxSpecLen bounds the argument that names a package. A longer one is unknown.
@@ -144,35 +144,44 @@ func (l *launcher) pkg(spec string) MCPPackage {
 // does something else with these arguments.
 func findLauncher(name string, args []string) *launcher {
 	l := launchers[name]
-	if l == nil || !mayStart(args, l.command) {
+	if l == nil || !mayStart(args, l.runWords) {
 		return nil
 	}
 	return l
 }
 
-// variable matches an argument that is only a variable, so it can be any word.
-var variable = regexp.MustCompile(`^\$\{[^{}]*\}$`)
+// variableWord matches an argument that can be a command, depending on a variable
+// in it. With a "/", it would be a file.
+var variableWord = regexp.MustCompile(`^[a-z]*(?:\$\{[^/\\]*\}|%[^/\\]*%)[a-z]*$`)
 
-// mayStart reports whether args can start with command. Options can come before
-// each of its words. Which of them take a value isn't known, so a word after one
-// can be its value or not.
-func mayStart(args []string, command [][]string) bool {
-	if len(command) == 0 {
+// mayStart reports whether args can start with words. Options can come before each
+// of them. Which options take a value isn't known, so a word after one can be its
+// value or not. A variable there is taken for a value, as in "npm --prefix
+// ${CLAUDE_PLUGIN_ROOT} start", which plugins often have.
+func mayStart(args []string, words [][]string) bool {
+	if len(words) == 0 {
 		return true
 	}
 	mayBeValue := false
 	for i, arg := range args {
+		option, value, inline := strings.Cut(arg, "=")
 		switch {
 		case arg == leftOut:
 			return true
-		case strings.HasPrefix(arg, "-"):
-			mayBeValue = !strings.Contains(arg, "=")
-		case slices.Contains(command[0], arg) && mayStart(args[i+1:], command[1:]):
+		case arg == "":
+			// More than one space between two words.
+		case strings.HasPrefix(option, "-"):
+			// npm takes the value of an option that has none for the next argument.
+			if inline && slices.Contains(words[0], value) && mayStart(args[i+1:], words[1:]) {
+				return true
+			}
+			mayBeValue = !inline && arg != "--"
+		case slices.Contains(words[0], arg) && mayStart(args[i+1:], words[1:]):
 			return true
 		case mayBeValue:
 			mayBeValue = false
 		default:
-			return variable.MatchString(arg)
+			return variableWord.MatchString(arg)
 		}
 	}
 	return false
@@ -231,59 +240,101 @@ func specialToCmd(r rune) bool {
 // than one command, sure is false, and l is the first launcher among them. l is
 // nil if there is none.
 func cmdLauncher(args []string) (l *launcher, rest []string, sure bool) {
-	if len(args) > 1 && strings.EqualFold(args[0], "/c") {
-		words := slices.Clone(args[1:])
-		if len(words) == 1 {
-			words = strings.SplitN(words[0], " ", maxMCPArgs+1)
-			if len(words) > maxMCPArgs {
-				words[maxMCPArgs] = leftOut
-			}
-		}
-		plain := true
-		for i, word := range words {
-			plain = plain && !strings.ContainsFunc(strings.ReplaceAll(word, " ", ""), specialToCmd)
+	if len(args) < 2 || !strings.EqualFold(args[0], "/c") {
+		return anyLauncher(args), nil, false
+	}
+	words := args[1:]
+	if len(words) == 1 {
+		words = splitAtSpaces(words[0])
+	}
+	plain := !slices.ContainsFunc(words, func(word string) bool {
+		return strings.ContainsFunc(strings.ReplaceAll(word, " ", ""), specialToCmd)
+	})
+	name, sure := launcherName(words[0])
+	l = findLauncher(name, words[1:])
+	switch {
+	case l != nil && plain:
+		rest = slices.Clone(words[1:])
+		for i, word := range rest {
 			if strings.Contains(word, " ") {
 				// Whether it has quotes around it depends on the tool. That only
 				// matters before the package, where "" makes it unknown.
-				words[i] = ""
+				rest[i] = ""
 			}
 		}
-		name, sure := launcherName(words[0])
-		if launchers[name] != nil && plain {
-			return findLauncher(name, words[1:]), words[1:], sure
-		}
+		return l, rest, sure && !strings.Contains(words[0], " ")
+	case l != nil:
+		return l, nil, false
+	case launchers[name] != nil && plain:
+		// Without quotes, each word of an argument is one itself.
+		return findLauncher(name, splitAtSpaces(strings.Join(words[1:], " "))), nil, false
+	default:
+		return anyLauncher(args), nil, false
 	}
-	return anyLauncher(args), nil, false
 }
 
 // anyLauncher returns the first launcher that Windows' cmd could start with these
 // arguments, or nil if there is none.
 func anyLauncher(args []string) *launcher {
-	// What is still missing of the commands of the launchers so far. Where an
-	// option's value ends can't be told, so the rest may be anywhere after them.
-	missing := map[*launcher][][]string{}
+	// The launchers so far, and what is still missing of their words. Where an
+	// option's value ends can't be told, so those may be anywhere after them.
+	type started struct {
+		l       *launcher
+		missing [][]string
+	}
+	var all []started
 	for _, arg := range args {
 		for word := range strings.FieldsFuncSeq(arg, specialToCmd) {
-			for l, command := range missing {
-				if !slices.Contains(command[0], word) {
+			for i, s := range all {
+				if !slices.Contains(s.missing[0], word) {
 					continue
 				}
-				if len(command) == 1 {
-					return l
+				if len(s.missing) == 1 {
+					return s.l
 				}
-				missing[l] = command[1:]
+				all[i].missing = s.missing[1:]
 			}
 			name, _ := launcherName(word)
-			switch l := launchers[name]; {
-			case l == nil || missing[l] != nil:
-			case l.command == nil:
+			l := launchers[name]
+			switch {
+			case l == nil || slices.ContainsFunc(all, func(s started) bool { return s.l == l }):
+			case l.runWords == nil:
 				return l
 			default:
-				missing[l] = l.command
+				all = append(all, started{l, l.runWords})
 			}
 		}
 	}
 	return nil
+}
+
+// splitAtSpaces returns the words of a command line without quotes. leftOut stands
+// for those after the first maxMCPArgs.
+func splitAtSpaces(line string) []string {
+	words := strings.SplitN(line, " ", maxMCPArgs+1)
+	if len(words) > maxMCPArgs {
+		words[maxMCPArgs] = leftOut
+	}
+	return words
+}
+
+var (
+	commandWord = regexp.MustCompile(`(?:[^\s"']|"[^"]*"|'[^']*')+`)
+	quotes      = strings.NewReplacer(`"`, "", "'", "")
+)
+
+// commandWords returns the arguments in rest, which follows the program in a
+// command line. leftOut stands for those after the first maxMCPArgs.
+func commandWords(rest string) []string {
+	// A quote here ends the program's name.
+	words := commandWord.FindAllString(strings.TrimLeft(rest, `"'`), maxMCPArgs+1)
+	for i, word := range words {
+		words[i] = quotes.Replace(word)
+	}
+	if len(words) > maxMCPArgs {
+		words[maxMCPArgs] = leftOut
+	}
+	return words
 }
 
 // specs returns the arguments that name a package, or none if that isn't clear.
@@ -306,7 +357,7 @@ func (l *launcher) specs(args []string) []string {
 		}
 		option, value, rest := cutOption(args)
 		switch {
-		case value == "":
+		case value == "" || value == leftOut:
 			return nil
 		case slices.Contains(l.named, option):
 			named = append(named, value)
@@ -318,7 +369,7 @@ func (l *launcher) specs(args []string) []string {
 	if len(named) == 0 {
 		return args[:min(1, len(args))]
 	}
-	if len(args) > 0 && (args[0] == "" || args[0] == leftOut || strings.HasPrefix(args[0], "$")) {
+	if len(args) > 0 && (args[0] == "" || args[0] == leftOut || strings.IndexAny(args[0], "$%") == 0) {
 		return nil // it could be another option
 	}
 	return named

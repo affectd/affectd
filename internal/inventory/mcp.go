@@ -41,7 +41,7 @@ type MCPServer struct {
 	// or Windows' cmd with one of them. A server with more than one package is
 	// listed once for each. For bunx, npm exec and uv tool run, the package is
 	// always unknown. Package is empty for any other program, even one that also
-	// runs a package, such as pnpm or a script.
+	// runs a package, such as pnpm, npm create or a script.
 	Package MCPPackage
 	// URL is the scheme, host and port that the tool connects to, without the
 	// rest of the address. It is empty for a server that the tool starts, and
@@ -386,10 +386,9 @@ func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, err
 	}
-	if p.limits.servers == 0 {
-		return nil, ErrIncomplete
+	if err := p.countServer(); err != nil {
+		return nil, err
 	}
-	p.limits.servers--
 	e, err := p.entry()
 	for _, s := range []string{name, e.command, e.url, e.serverURL} {
 		if len(s) > maxMCPValueSize {
@@ -416,22 +415,14 @@ func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 // for each package of that program.
 func (p *mcpParser) commandServers(server *MCPServer, e *mcpEntry) ([]MCPServer, error) {
 	var servers []MCPServer
-	for _, program := range mcpPrograms(e.command) {
+	for _, line := range mcpPrograms(e.command) {
 		s := *server
-		s.Command = program
-		args := e.args
-		if cut, _ := strings.CutSuffix(program, leftOut); cut != program && cut != "" {
-			_, line, _ := strings.Cut(e.command, cut)
-			args = slices.Concat(strings.FieldsFunc(line, aroundCommand), args)
-		}
-		for i, pkg := range launchedPackages(program, args, e.known) {
+		s.Command = line.program
+		args := slices.Concat(commandWords(line.rest), e.args)
+		for i, pkg := range launchedPackages(line.program, args, e.known) {
 			if i > 0 {
 				// Without this, a small file could give millions of long entries.
-				if p.limits.servers == 0 {
-					return servers, ErrIncomplete
-				}
-				p.limits.servers--
-				if err := p.countText(len(s.Name) + len(s.Command)); err != nil {
+				if err := cmp.Or(p.countServer(), p.countText(len(s.Name)+len(s.Command))); err != nil {
 					return servers, err
 				}
 			}
@@ -447,7 +438,7 @@ type mcpEntry struct {
 	command, url, serverURL string
 	args                    []string
 	// known is whether nothing else in the entry can change what the arguments
-	// mean to a launcher. If something can, it runs an unknown package.
+	// mean to a launcher. If something can, its package is unknown.
 	known bool
 }
 
@@ -515,6 +506,15 @@ func (p *mcpParser) arguments() ([]string, error) {
 	}
 	_, err := p.dec.ReadToken()
 	return args, err
+}
+
+// countServer counts one server towards the limit.
+func (p *mcpParser) countServer() error {
+	if p.limits.servers == 0 {
+		return ErrIncomplete
+	}
+	p.limits.servers--
+	return nil
 }
 
 // countText counts n bytes towards the limit for the text that is looked at.
@@ -690,25 +690,28 @@ func trimURL(s string) string {
 
 func ignoredAroundURL(r rune) bool { return r <= ' ' }
 
-// aroundCommand reports whether r can be around a command or its arguments.
-func aroundCommand(r rune) bool { return strings.ContainsRune(" \t\r\n\"'", r) }
+// mcpProgram is the program in a configuration's command, as it is recorded, and
+// what comes after it, which isn't.
+type mcpProgram struct{ program, rest string }
 
 // mcpPrograms returns the program in a configuration's command, once for each
 // way to read it, or nothing if the command is blank. The command is normally
 // only a program, but it can be a whole command line.
-func mcpPrograms(command string) []string {
+func mcpPrograms(command string) []mcpProgram {
 	if len(command) > maxMCPValueSize {
-		return []string{leftOut}
+		return []mcpProgram{{program: leftOut}}
 	}
-	var programs []string
-	for _, reading := range readings(strings.TrimLeftFunc(command, aroundCommand)) {
-		reading = strings.TrimLeftFunc(reading, aroundCommand) // a default may start with these too
+	const around = " \t\r\n\"'"
+	var programs []mcpProgram
+	for _, reading := range readings(strings.TrimLeft(command, around)) {
+		reading = strings.TrimLeft(reading, around) // a default may start with these too
 		program := programPattern.FindString(reading)
-		if strings.TrimFunc(reading[len(program):], aroundCommand) != "" {
+		rest := reading[len(program):]
+		if strings.Trim(rest, around) != "" {
 			program += leftOut
 		}
 		if program != "" {
-			programs = append(programs, program)
+			programs = append(programs, mcpProgram{program, rest})
 		}
 	}
 	return programs
