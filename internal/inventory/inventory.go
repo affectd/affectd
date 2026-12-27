@@ -1,9 +1,10 @@
 // Package inventory lists what is installed under a scan root: packages from
 // lockfiles and from installed package directories, and editor extensions. It
 // parses most lockfiles and the metadata of Python packages with OSV-SCALIBR's
-// extractors, and the rest itself: yarn.lock, pnpm-lock.yaml, Pipfile.lock,
-// requirements files, the package.json of installed packages and extensions, and
-// the editors' lists of extensions. It reads every file through internal/safeio.
+// extractors, and the rest itself: npm's lockfiles except bun.lock
+// (docs/decisions/0016), Pipfile.lock, requirements files, the package.json of
+// installed packages and extensions, and the editors' lists of extensions. It
+// reads every file through internal/safeio.
 // Each new ecosystem is another set of extractors here, never a special case
 // in matching.
 //

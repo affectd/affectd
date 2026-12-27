@@ -1,0 +1,6 @@
+# yarn lockfile v1
+
+
+safe-beside-yarn@^1.0.0:
+  version "1.0.0"
+  resolved "npm:evil@6.6.6"
