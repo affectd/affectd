@@ -6,7 +6,7 @@ Status: Proposed
 
 Campaign packs ([0020](0020-campaign-pack-format.md)) describe files that an attack leaves behind. Some have a known path, such as one in the home folder. Others can be in any project or package, so affectd has to go through the disk to find them.
 
-There may be hundreds of packs one day, and affectd runs on someone's laptop all day. So the time mustn't grow with the number of packs.
+There may be hundreds of packs one day, and affectd runs on someone's laptop all day. So the time mustn't grow much with the number of packs.
 
 ## Decision
 
@@ -15,7 +15,9 @@ The package scan already lists every file. It passes each one on to `internal/tr
 - The package scan knows nothing about attacks. It calls a function with each name.
 - Traces with a known path are looked up directly.
 - A name with a `*` can't be in the table, so those are compared one by one.
-- A file that can't be checked, such as one over 64 MB, is reported. It is never taken for clean.
+- The scan doesn't follow links. A link that could be on the way to a trace is followed if it stays in the scanned folder, and reported if not.
+- A file that can't be checked, such as one over 64 MB, is reported. It is never taken for clean. The same goes for everything after the first 1 GB, because files with holes in them cost an attacker no space but would keep us reading for hours.
+- On macOS and Windows, names are compared in a form that ignores case and the other differences that macOS ignores. It opens `settings.json` for a file whose name starts with a long s (`ſ`), so an attack could hide that way. This needs `golang.org/x/text`, which we already had through OSV-SCALIBR. The standard library can't do it.
 - `project` means any folder outside installed packages. An attack could remove a `package.json` or `.git`, and a trace proves the attack without them.
 
 We measured three designs on a folder with 273,600 files and folders, 167 projects and 6,372 packages. Listing it takes about 0.8 s. This is the time that each one adds, without opening files:
@@ -29,9 +31,11 @@ We measured three designs on a folder with 273,600 files and folders, 167 projec
 ## Consequences
 
 - A new pack needs a new scan. That is different from new reports about packages, which are matched against the stored inventory. The store can't know about files that nobody looked for before.
-- Many traces with a `*` in the file name would make this slower. None has one so far.
+- Many traces for one common file name, such as `index.js`, or with a `*` in the file name would make this slower. In the worst case, 250,000 files that all have a name from 100 traces, `BenchmarkVisitor` takes about 1.5 s. Without such a name it takes about 4 ms.
+- Following links costs time: on that folder, the step after the scan went from 0.01 s to 0.5 s. The scan itself takes 4.6 s.
+- Folders that the package scan can't list are in its own errors, so `affectd scan` has to show both lists. It also has to find out where places such as `temp` are on each system.
 - A text is compared with the file's bytes. An attack that writes the same setting in another way, such as with JSON escapes, isn't found by it.
-- Fixtures can't test the traces that need a hash, because we don't store malware. Tests with made-up files cover the hashing.
+- Fixtures only test the path of a trace that needs a hash, because we don't store malware. Tests with made-up files cover the hashing.
 
 ## Alternatives considered
 

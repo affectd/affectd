@@ -218,7 +218,7 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor, visi
 		switch {
 		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
-		case isLink(d.Type()):
+		case safeio.IsLink(d.Type()):
 			s.skipLink(path, d)
 		}
 		return nil
@@ -244,12 +244,6 @@ type scanner struct {
 	errors     []FileError
 	npm        npmFolders
 	dists      distFolders
-}
-
-// isLink reports whether a directory entry of this type is a link. Go calls a
-// Windows junction irregular, not a symlink.
-func isLink(mode fs.FileMode) bool {
-	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
 // skipLink reports the link at path if an extractor wants a file of that name or

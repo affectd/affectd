@@ -54,8 +54,12 @@ func replay(t *testing.T, fixture string, system campaign.OS, packs ...*campaign
 	t.Helper()
 	machine := openRoot(t, "testdata", "fixtures", fixture)
 	s := trace.New(packs, system)
-	if _, err := inventory.Scan(t.Context(), machine, s.Visitor(machine)); err != nil {
+	scanned, err := inventory.Scan(t.Context(), machine, s.Visitor(machine))
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, e := range scanned.Errors {
+		t.Errorf("%s: %v", fixture, e)
 	}
 	for place, dir := range map[campaign.Place]string{campaign.Home: "home", campaign.Temp: "tmp"} {
 		if _, err := os.Stat(filepath.Join(machine.Name(), dir)); err != nil {
@@ -75,11 +79,15 @@ func replay(t *testing.T, fixture string, system campaign.OS, packs ...*campaign
 	return res.Findings
 }
 
-// TestReplay looks for each pack on the machine that it is about. Every trace has
-// to be found there, except those with a hash: a fixture never holds real malware.
+// TestReplay looks for each pack on the machine that it is about, and has to find
+// every trace there. A fixture never holds real malware, so a hash can't match:
+// the traces that have one are found by their path.
 func TestReplay(t *testing.T) {
 	for _, p := range packs(t) {
 		t.Run(p.ID, func(t *testing.T) {
+			for i := range p.Traces {
+				p.Traces[i].SHA256 = nil
+			}
 			found := map[*campaign.Trace]bool{}
 			for _, system := range systems {
 				for _, f := range replay(t, p.ID, system, p) {
@@ -87,7 +95,7 @@ func TestReplay(t *testing.T) {
 				}
 			}
 			for i := range p.Traces {
-				if tr := &p.Traces[i]; !found[tr] && len(tr.SHA256) == 0 {
+				if tr := &p.Traces[i]; !found[tr] {
 					t.Errorf("trace %d, %s in %s, wasn't found", i+1, tr.Path, tr.In)
 				}
 			}
@@ -108,6 +116,7 @@ func TestCleanMachineIsQuiet(t *testing.T) {
 	for _, near := range []string{
 		"home/.claude/package/index.js", "home/.local/share/kitty/cat.py", "home/code/site/.claude/settings.json",
 		"home/code/site/.claude/setup.mjs", "home/code/site/.vscode/tasks.json", "home/code/site/.github/workflows/codeql.yml",
+		"home/code/site/node_modules/fake-tool/setup.mjs", "home/code/site/node_modules/@fakescope/fake-tool/router_init.js",
 	} {
 		if _, err := os.Stat(filepath.Join("..", "..", "testdata", "fixtures", "clean", filepath.FromSlash(near))); err != nil {
 			t.Error(strings.TrimSpace(err.Error()))

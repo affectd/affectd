@@ -146,7 +146,13 @@ func (r *Root) IsSymlink(name string) (bool, error) {
 	if err != nil {
 		return false, pathError("lstat", name, err)
 	}
-	return info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0, nil
+	return IsLink(info.Mode()), nil
+}
+
+// IsLink reports whether a file or directory entry with this mode is a link. Go
+// calls a Windows junction irregular, not a symlink.
+func IsLink(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
 // LinkTarget returns where the symlink name leads, relative to the root. The

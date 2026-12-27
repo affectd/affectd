@@ -3,6 +3,7 @@
 package trace
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,6 +58,98 @@ func TestSearchLinks(t *testing.T) {
 		found, failed := search(t, dir, campaign.Linux, pack(tt.trace))
 		if !slices.Equal(found, tt.found) || !slices.Equal(failed, tt.failed) {
 			t.Errorf("%s: found %q and errors for %q, want %q and %q", tt.name, found, failed, tt.found, tt.failed)
+		}
+	}
+}
+
+// Places and packages can be links too. The walk doesn't follow them.
+func TestSearchLinkedPlaces(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		"packages/mine/worm.js":                             text, // a workspace
+		"packages/scope/a/worm.js":                          text,
+		"web/node_modules/.pnpm/p@1/node_modules/p/worm.js": text,
+		"web/node_modules/x/y":                              "",
+		"other/x":                                           "",
+		"py/lib/x":                                          "",
+		"dot/vscode/extensions/x.y-1/worm.js":               text,
+		"dot/ext/x.y-2/worm.js":                             text,
+		".cursor/x":                                         "",
+		"web/.dir-real/worm.js":                             text,
+		"web/plain":                                         "a file",
+	})
+	out := t.TempDir()
+	for name, target := range map[string]string{
+		"web/node_modules/mine":   "../../packages/mine",
+		"web/node_modules/@scope": "../../packages/scope",
+		"web/node_modules/p":      ".pnpm/p@1/node_modules/p", // the walk finds this one
+		"web/node_modules/out":    out,
+		"web/node_modules/file":   "../plain",
+		"web/node_modules/gone":   "../nowhere",
+		"other/node_modules":      "../packages",
+		"py/lib/site-packages":    out,
+		".vscode":                 "dot/vscode",
+		".cursor/extensions":      "../dot/ext",
+		"web/.link-1":             ".dir-real",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, filepath.FromSlash(name))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	has := []string{text}
+	for _, tt := range []struct {
+		name          string
+		trace         campaign.Trace
+		found, failed []string
+	}{
+		{"packages", campaign.Trace{In: campaign.NodeModules, Path: "*/worm.js", Contains: has}, []string{"packages/mine/worm.js", "web/node_modules/.pnpm/p@1/node_modules/p/worm.js"}, []string{"web/node_modules/out"}},
+		{"a scope", campaign.Trace{In: campaign.NodeModules, Path: "@*/*/worm.js", Contains: has}, []string{"packages/scope/a/worm.js"}, nil},
+		{"Python packages out of the root", campaign.Trace{In: campaign.SitePackages, Path: "*/worm.js", Contains: has}, nil, []string{"py/lib/site-packages"}},
+		{"extensions", campaign.Trace{In: campaign.Extensions, Path: "x.y-*/worm.js", Contains: has}, []string{"dot/ext/x.y-2/worm.js", "dot/vscode/extensions/x.y-1/worm.js"}, nil},
+		{"a folder with a *", campaign.Trace{In: campaign.Project, Path: ".link-*/worm.js", Contains: has}, []string{"web/.dir-real/worm.js"}, nil},
+		{"a folder", campaign.Trace{In: campaign.Project, Path: ".link-1/"}, []string{"web/.link-1"}, nil},
+		{"a folder that is a file", campaign.Trace{In: campaign.NodeModules, Path: "file/"}, nil, nil},
+		{"a folder in the home folder", campaign.Trace{In: campaign.Home, Path: ".vscode/"}, []string{".vscode"}, nil},
+	} {
+		found, failed := search(t, dir, campaign.Linux, pack(tt.trace))
+		if !slices.Equal(found, tt.found) || !slices.Equal(failed, tt.failed) {
+			t.Errorf("%s: found %q and errors for %q, want %q and %q", tt.name, found, failed, tt.found, tt.failed)
+		}
+	}
+}
+
+// Each of these links leads back to the folder that it is in, so there are 100
+// to the power of 4 ways through them.
+func TestSearchLinkLoops(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 100 {
+		if err := os.Symlink(".", filepath.Join(dir, fmt.Sprint(".a", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakemachine.WriteFiles(t, dir, map[string]string{"worm.js": text})
+	found, _ := search(t, dir, campaign.Linux, pack(campaign.Trace{In: campaign.Home, Path: ".a*/.a*/.a*/.a*/worm.js", Contains: []string{text}}))
+	if !slices.Equal(found, []string{"worm.js"}) {
+		t.Errorf("found %q", found)
+	}
+}
+
+func TestSearchUnreadable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can read any folder")
+	}
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"locked/a.js": text, "file.js": text})
+	for _, name := range []string{"locked", "file.js"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "locked"), 0o700) }) //nolint:gosec // a folder needs it
+	for p, want := range map[string]string{"locked/a.js": "locked/a.js", "locked/*.js": "locked", "file.js": "file.js"} {
+		found, failed := search(t, dir, campaign.Linux, pack(campaign.Trace{In: campaign.Home, Path: p, Contains: []string{text}}))
+		if found != nil || !slices.Equal(failed, []string{want}) {
+			t.Errorf("%s: found %q and errors for %q, want an error for %q", p, found, failed, want)
 		}
 	}
 }

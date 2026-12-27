@@ -3,6 +3,10 @@ package trace
 import (
 	"path"
 	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/affectd/affectd/internal/campaign"
 )
@@ -22,29 +26,45 @@ func walked(p campaign.Place) bool {
 // the kind p. Tools find these folders in any case on macOS and Windows, and a
 // Linux folder that differs only in case is no reason to skip a trace.
 func isPlace(p campaign.Place, dir string) bool {
-	base := strings.ToLower(path.Base(dir))
 	switch p {
 	case campaign.NodeModules:
-		return base == "node_modules"
+		return fold(path.Base(dir)) == "node_modules"
 	case campaign.SitePackages:
-		return base == "site-packages" || base == "dist-packages"
+		return isSitePackages(fold(path.Base(dir)))
 	case campaign.Extensions:
-		// Such as .vscode/extensions. Every editor built on VS Code has its own.
-		return base == "extensions" && strings.HasPrefix(path.Base(path.Dir(dir)), ".") && path.Dir(dir) != "."
+		// Such as .vscode/extensions. Editors built on VS Code have their own, not
+		// all of them in a folder that is easy to recognise.
+		return fold(path.Base(dir)) == "extensions"
 	default:
 		return !inPackage(dir)
 	}
 }
 
+func isSitePackages(name string) bool {
+	return name == "site-packages" || name == "dist-packages"
+}
+
 // inPackage reports whether dir is a folder of installed packages or in one.
 func inPackage(dir string) bool {
 	for name := range strings.SplitSeq(dir, "/") {
-		switch strings.ToLower(name) {
-		case "node_modules", "site-packages", "dist-packages":
+		if name = fold(name); name == "node_modules" || isSitePackages(name) {
 			return true
 		}
 	}
 	return false
+}
+
+// fold returns a form of name that is the same for all names that macOS or
+// Windows takes for one file. Lower case isn't enough: macOS also opens
+// settings.json for a name with a long s (ſ), and for each way to write an é. If
+// it goes further than a system does, a file is only checked for nothing.
+func fold(name string) string {
+	for i := range len(name) {
+		if name[i] >= utf8.RuneSelf {
+			return norm.NFD.String(cases.Fold().String(norm.NFD.String(name)))
+		}
+	}
+	return strings.ToLower(name)
 }
 
 // match reports whether name is what pattern describes, where a * stands for any

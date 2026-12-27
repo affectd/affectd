@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"unicode/utf8"
 
 	"github.com/affectd/affectd/internal/campaign"
@@ -100,6 +102,8 @@ func TestSearch(t *testing.T) {
 		"py/lib/other/a/worm.py":                 "worm",
 		".vscode/extensions/x.y-1/worm.js":       "worm",
 		"web/extensions/x.y-1/worm.js":           "worm",
+		"up/Node_Modules/z/worm.js":              "not it",
+		"web/long/\u017fettings.js":              "",
 		"web/Upper/Case.txt":                     "",
 	})
 	worm := []string{hash("worm")}
@@ -125,7 +129,12 @@ func TestSearch(t *testing.T) {
 		{"a package with a scope", campaign.Trace{In: campaign.NodeModules, Path: "@*/*/worm.js", SHA256: worm}, campaign.Linux, []string{"web/node_modules/@s/c/worm.js"}},
 		{"a hash and a text that isn't in it", campaign.Trace{In: campaign.NodeModules, Path: "*/worm.js", SHA256: worm, Contains: []string{"x"}}, campaign.Linux, nil},
 		{"a Python package", campaign.Trace{In: campaign.SitePackages, Path: "a/worm.py"}, campaign.Linux, []string{"py/lib/dist-packages/a/worm.py", "py/lib/site-packages/a/worm.py"}},
-		{"an editor extension", campaign.Trace{In: campaign.Extensions, Path: "x.y-1/worm.js"}, campaign.Linux, []string{".vscode/extensions/x.y-1/worm.js"}},
+		{"an editor extension", campaign.Trace{In: campaign.Extensions, Path: "x.y-1/worm.js"}, campaign.Linux, []string{".vscode/extensions/x.y-1/worm.js", "web/extensions/x.y-1/worm.js"}},
+		{"a file that only a project has, in Python packages", campaign.Trace{In: campaign.Project, Path: "a/worm.py"}, campaign.Linux, []string{"py/lib/other/a/worm.py"}},
+		{"a place in another case", campaign.Trace{In: campaign.NodeModules, Path: "z/worm.js"}, campaign.Linux, []string{"up/Node_Modules/z/worm.js"}},
+		{"no project in a place in another case", campaign.Trace{In: campaign.Project, Path: "z/worm.js"}, campaign.Linux, nil},
+		{"a name that macOS takes for another", campaign.Trace{In: campaign.Project, Path: "long/settings.js"}, campaign.MacOS, []string{"web/long/\u017fettings.js"}},
+		{"another case on Windows", campaign.Trace{In: campaign.Project, Path: "upper/case.TXT"}, campaign.Windows, []string{"web/Upper/Case.txt"}},
 		{"another case on macOS", campaign.Trace{In: campaign.Project, Path: "upper/case.TXT"}, campaign.MacOS, []string{"web/Upper/Case.txt"}},
 		{"another case on Linux", campaign.Trace{In: campaign.Project, Path: "upper/case.TXT"}, campaign.Linux, nil},
 		{"another system", campaign.Trace{In: campaign.Home, OS: []campaign.OS{campaign.Linux}, Path: "startup.plist"}, campaign.MacOS, nil},
@@ -161,20 +170,88 @@ func TestSearchSameFile(t *testing.T) {
 	}
 }
 
-// A file that can't be checked is never taken for a clean one.
-func TestSearchTooLarge(t *testing.T) {
-	dir := t.TempDir()
-	f, err := os.Create(filepath.Join(dir, "big.js"))
+// sparse writes a file that is large but takes no space.
+func sparse(t *testing.T, name string, size int64) {
+	t.Helper()
+	f, err := os.Create(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(f.Truncate(maxSize+1), f.Close()); err != nil {
+	if err := errors.Join(f.Truncate(size), f.Close()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A file that can't be checked is never taken for a clean one.
+func TestSearchTooLarge(t *testing.T) {
+	dir := t.TempDir()
+	sparse(t, filepath.Join(dir, "big.js"), maxSize+1)
 	p := pack(campaign.Trace{In: campaign.Home, Path: "big.js", SHA256: []string{hash("")}}, campaign.Trace{In: campaign.Home, Path: "big.js"})
 	found, failed := search(t, dir, campaign.Linux, p)
 	if !slices.Equal(found, []string{"big.js"}) || !slices.Equal(failed, []string{"big.js"}) {
 		t.Errorf("found %q and errors for %q, want the one that only needs the name, and an error", found, failed)
+	}
+}
+
+// What is over the budget is reported, and smaller files are still checked.
+func TestSearchBudget(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"d.js": "worm"})
+	for _, name := range []string{"a.js", "b.js", "c.js"} {
+		sparse(t, filepath.Join(dir, name), 1000)
+	}
+	root := openRoot(t, dir)
+	s := New([]*campaign.Pack{pack(campaign.Trace{In: campaign.Home, Path: "*.js", SHA256: []string{hash("worm")}})}, campaign.Linux)
+	s.budget = 1500
+	if err := s.LookIn(t.Context(), campaign.Home, root); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Check(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Path != "d.js" {
+		t.Errorf("findings: %+v, want d.js", res.Findings)
+	}
+	if len(res.Errors) != 2 || res.Errors[0].Path != "b.js" || res.Errors[1].Path != "c.js" || !errors.Is(res.Errors[0], errBudget) {
+		t.Errorf("errors: %v, want b.js and c.js", res.Errors)
+	}
+}
+
+func TestSearchErrorsSorted(t *testing.T) {
+	dir := t.TempDir()
+	var traces []campaign.Trace
+	for i := range 10 {
+		name := fmt.Sprintf("%d.js", i)
+		sparse(t, filepath.Join(dir, name), maxSize+1)
+		traces = append(traces, campaign.Trace{In: campaign.Home, Path: name, Contains: []string{text}})
+	}
+	if _, failed := search(t, dir, campaign.Linux, pack(traces...)); len(failed) != 10 || !slices.IsSorted(failed) {
+		t.Errorf("errors for %q, want ten in order", failed)
+	}
+}
+
+// A running attack can move a file after the walk listed it.
+func TestSearchFileGone(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"a.js": text, "b.js": text})
+	root := openRoot(t, dir)
+	s := New([]*campaign.Pack{pack(
+		campaign.Trace{In: campaign.Home, Path: "a.js", Contains: []string{text}},
+		campaign.Trace{In: campaign.Home, Path: "b.js"},
+	)}, campaign.Linux)
+	if err := s.LookIn(t.Context(), campaign.Home, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(filepath.Join(dir, "a.js")), os.Remove(filepath.Join(dir, "b.js"))); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.Check(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].Path != "b.js" || len(res.Errors) != 2 {
+		t.Errorf("got %+v, want a finding for b.js, which only needs the name, and two errors", res)
 	}
 }
 
@@ -200,11 +277,37 @@ func TestSearchCancelled(t *testing.T) {
 func TestReadFindsTextAnywhere(t *testing.T) {
 	texts := [][]byte{[]byte(text), []byte("another text"), []byte("missing")}
 	for _, at := range []int{0, 1, chunk - 1, chunk, chunk + 5, 2*chunk - 3, 2 * chunk, 3*chunk + 100} {
-		content := strings.Repeat("x", at) + text + strings.Repeat("y", chunk-7) + "another text"
-		sum, missing, err := read(strings.NewReader(content), texts)
-		if err != nil || sum != hash(content) || len(missing) != 1 || !missing["missing"] {
-			t.Errorf("at %d: missing %v, right hash %v, error %v", at, missing, sum == hash(content), err)
+		in := strings.Repeat("x", at) + text + strings.Repeat("y", chunk-7) + "another text"
+		c, n, err := readContent(strings.NewReader(in), texts)
+		if err != nil || n != int64(len(in)) || c.sum != hash(in) || len(c.missing) != 1 || !c.missing["missing"] {
+			t.Errorf("at %d: %+v after %d of %d bytes, error %v", at, c, n, len(in), err)
 		}
+	}
+}
+
+func TestReadError(t *testing.T) {
+	in := io.MultiReader(strings.NewReader(text), iotest.ErrReader(fs.ErrPermission))
+	if c, _, err := readContent(in, nil); c != nil || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("got %+v, %v", c, err)
+	}
+}
+
+// Names that macOS takes for the same file have the same form.
+func TestFold(t *testing.T) {
+	for _, names := range [][]string{
+		{"settings.json", "SETTINGS.json", "\u017fettings.json", "\u017fetting\u017f.json"},
+		{"st.js", "\ufb06.js", "\ufb05.js"},
+		{"caf\u00e9.js", "cafe\u0301.js", "CAF\u00c9.js"},
+		{"k", "\u212a"},
+	} {
+		for _, n := range names {
+			if got := fold(n); got != fold(names[0]) {
+				t.Errorf("fold(%q) = %q, want %q", n, got, fold(names[0]))
+			}
+		}
+	}
+	if fold("a") == fold("\u0430") { // Cyrillic
+		t.Error("different letters that look the same are the same")
 	}
 }
 
@@ -239,27 +342,34 @@ func FuzzMatch(f *testing.F) {
 	})
 }
 
-// BenchmarkVisitor passes the files of a large disk to a search for 100 packs.
+// BenchmarkVisitor passes 250,000 files, as many as a developer's disk can have,
+// to a search for 2,500 traces. A name that is in none of them costs a table
+// lookup. One that is in 100 of them is the worst case: it is compared with each.
 func BenchmarkVisitor(b *testing.B) {
 	dir := b.TempDir()
-	fakemachine.WriteFiles(b, dir, map[string]string{"index.js": ""})
+	fakemachine.WriteFiles(b, dir, map[string]string{"index.js": "", "other.js": ""})
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		b.Fatal(err)
 	}
 	var packs []*campaign.Pack
 	for i := range 100 {
-		p := &campaign.Pack{ID: fmt.Sprint("fake-", i)}
-		for j := range 25 {
+		p := &campaign.Pack{ID: fmt.Sprint("fake-", i), Traces: []campaign.Trace{{In: campaign.Project, Path: ".fake/index.js"}}}
+		for j := range 24 {
 			p.Traces = append(p.Traces, campaign.Trace{In: campaign.Project, Path: fmt.Sprintf(".fake/worm-%d-%d.js", i, j)})
 		}
 		packs = append(packs, p)
 	}
 	visit := New(packs, campaign.MacOS).Visitor(openRoot(b, dir))
-	b.ReportAllocs()
-	for b.Loop() {
-		for range 250_000 {
-			visit("web/node_modules/a/lib/index.js", entries[0])
-		}
+	for i, name := range []string{"in 100 traces", "in no trace"} {
+		b.Run(name, func(b *testing.B) {
+			p := "web/node_modules/a/lib/" + entries[i].Name()
+			b.ReportAllocs()
+			for b.Loop() {
+				for range 250_000 {
+					visit(p, entries[i])
+				}
+			}
+		})
 	}
 }

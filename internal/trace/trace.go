@@ -19,7 +19,6 @@ import (
 	"strings"
 
 	"github.com/affectd/affectd/internal/campaign"
-	"github.com/affectd/affectd/internal/inventory"
 	"github.com/affectd/affectd/internal/safeio"
 )
 
@@ -38,16 +37,25 @@ type Finding struct {
 type Result struct {
 	// Findings are sorted by root and path.
 	Findings []Finding
-	// Errors are the files and folders that couldn't be checked. They may be
-	// traces, so a machine with errors isn't known to be clean.
+	// Errors are the files and folders that couldn't be checked, sorted the same
+	// way. They may be traces, so a machine with errors isn't known to be clean.
+	// Folders that the walk couldn't list aren't here but in the walk's own
+	// errors, such as the Errors of an inventory.Result: show both.
 	Errors []Error
 }
 
 // Error is a file or folder that couldn't be checked.
 type Error struct {
 	Root string
-	inventory.FileError
+	Path string // attacker-written, as in [Finding]
+	Err  error
 }
+
+func (e Error) Error() string {
+	return fmt.Sprintf("%q in %q: %v", e.Path, e.Root, e.Err)
+}
+
+func (e Error) Unwrap() error { return e.Err }
 
 // rule is a trace in the form that names are compared with.
 type rule struct {
@@ -59,22 +67,15 @@ type rule struct {
 	folder bool
 }
 
-// Search looks for the traces of some packs. It isn't safe for concurrent use.
-type Search struct {
-	ignoreCase bool
-	// byName holds the rules for places that a walk finds, by the last key.
-	byName map[string][]*rule
-	// byPattern holds those whose last key has a *, so no table can.
-	byPattern []*rule
-	// throughLink holds them by each earlier key, because a walk doesn't follow
-	// links.
-	throughLink map[string][]*rule
-	// direct holds the rules for places with a known path.
-	direct map[campaign.Place][]*rule
+// nameOnly reports whether a file with r's name is a trace, whatever is in it.
+func (r *rule) nameOnly() bool {
+	return len(r.trace.SHA256) == 0 && len(r.trace.Contains) == 0
+}
 
-	found  map[file][]*rule // what still has to be checked
-	links  []link
-	errors map[file]error
+// part is a rule of which the names before next are already found.
+type part struct {
+	rule *rule
+	next int
 }
 
 type file struct {
@@ -82,11 +83,38 @@ type file struct {
 	path string
 }
 
-// link is a link in the middle of a trace's path.
-type link struct {
+func compareFiles(a, b file) int {
+	return cmp.Or(cmp.Compare(a.root.Name(), b.root.Name()), cmp.Compare(a.path, b.path))
+}
+
+// Search looks for the traces of some packs. Pass its Visitor to a walk of each
+// scan root, call LookIn for each place that has a known path, and then Check
+// once. It isn't safe for concurrent use.
+type Search struct {
+	ignoreCase bool
+	// byName holds the rules for places that a walk finds, by the last key.
+	byName map[string][]*rule
+	// byPattern holds those whose last key has a *, so no table can.
+	byPattern []*rule
+	// A walk doesn't follow links, so these hold what can be behind one: by the
+	// link's key, by a key with a *, and all rules of a place if it is a link.
+	behindName    map[string][]part
+	behindPattern []part
+	behindPlace   map[campaign.Place][]part
+	// direct holds the rules for places with a known path.
+	direct map[campaign.Place][]*rule
+
+	found  map[file][]*rule // what still has to be checked
+	links  map[file][]part
+	looked map[lookup]bool
+	errors map[file]error
+	budget int64 // bytes that may still be read
+}
+
+// lookup is a folder in which the rest of a rule was looked for.
+type lookup struct {
 	file
-	rule *rule
-	rest int // index of the first name below the link
+	part
 }
 
 // New returns a search for the traces that packs have on os.
@@ -94,10 +122,14 @@ func New(packs []*campaign.Pack, os campaign.OS) *Search {
 	s := &Search{
 		ignoreCase:  os != campaign.Linux,
 		byName:      map[string][]*rule{},
-		throughLink: map[string][]*rule{},
+		behindName:  map[string][]part{},
+		behindPlace: map[campaign.Place][]part{},
 		direct:      map[campaign.Place][]*rule{},
 		found:       map[file][]*rule{},
+		links:       map[file][]part{},
+		looked:      map[lookup]bool{},
 		errors:      map[file]error{},
+		budget:      maxTotal,
 	}
 	for _, p := range packs {
 		for i := range p.Traces {
@@ -126,11 +158,12 @@ func (s *Search) addRule(p *campaign.Pack, t *campaign.Trace) {
 	} else {
 		s.byName[r.keys[last]] = append(s.byName[r.keys[last]], r)
 	}
+	s.behindPlace[t.In] = append(s.behindPlace[t.In], part{r, 0})
 	for i, k := range r.keys[:last] {
-		// Package managers link whole packages, which a pattern stands for. The
-		// walk finds the originals.
-		if !strings.Contains(k, "*") && !slices.Contains(r.keys[:i], k) { // once for each rule
-			s.throughLink[k] = append(s.throughLink[k], r)
+		if strings.Contains(k, "*") {
+			s.behindPattern = append(s.behindPattern, part{r, i + 1})
+		} else {
+			s.behindName[k] = append(s.behindName[k], part{r, i + 1})
 		}
 	}
 }
@@ -139,40 +172,50 @@ func (s *Search) addRule(p *campaign.Pack, t *campaign.Trace) {
 // without case elsewhere.
 func (s *Search) key(name string) string {
 	if s.ignoreCase {
-		return strings.ToLower(name)
+		return fold(name)
 	}
 	return name
 }
 
 // Visitor returns a function for a walk to call with each file, folder and link
-// below root, such as [inventory.Scan] does. root has to stay open until Check
+// below root, such as inventory.Scan does. root has to stay open until Check
 // returns.
 func (s *Search) Visitor(root *safeio.Root) func(path string, d fs.DirEntry) {
 	return func(p string, d fs.DirEntry) {
 		name := s.key(d.Name())
-		isLink := d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
+		isLink := safeio.IsLink(d.Type())
 		for _, r := range s.byName[name] {
-			s.visit(root, p, r, d.IsDir(), isLink)
+			s.visit(file{root, p}, r, d.IsDir(), isLink)
 		}
 		for _, r := range s.byPattern {
-			s.visit(root, p, r, d.IsDir(), isLink)
+			s.visit(file{root, p}, r, d.IsDir(), isLink)
 		}
-		if !isLink {
-			return
-		}
-		for _, r := range s.throughLink[name] {
-			for i, k := range r.keys[:len(r.keys)-1] {
-				if k == name && s.matches(r, i+1, p) {
-					s.links = append(s.links, link{file{root, p}, r, i + 1})
-				}
-			}
+		if isLink {
+			s.visitLink(file{root, p}, name)
 		}
 	}
 }
 
-func (s *Search) visit(root *safeio.Root, p string, r *rule, isDir, isLink bool) {
-	if (isDir == r.folder || isLink) && s.matches(r, len(r.keys), p) {
-		s.add(file{root, p}, r)
+func (s *Search) visit(f file, r *rule, isDir, isLink bool) {
+	if (isDir == r.folder || isLink) && s.matches(part{r, len(r.keys)}, f.path) {
+		s.add(f, r)
+	}
+}
+
+// visitLink records which traces can be behind the link f.
+func (s *Search) visitLink(f file, name string) {
+	for _, parts := range [][]part{s.behindName[name], s.behindPattern} {
+		for _, p := range parts {
+			if s.matches(p, f.path) {
+				s.links[f] = append(s.links[f], p)
+			}
+		}
+	}
+	for place, parts := range s.behindPlace {
+		// A project is any folder, so the walk finds the one behind the link.
+		if place != campaign.Project && isPlace(place, f.path) {
+			s.links[f] = append(s.links[f], parts...)
+		}
 	}
 }
 
@@ -184,100 +227,130 @@ func (s *Search) add(f file, r *rule) {
 	}
 }
 
-// matches reports whether p ends with the first n names of r and is in r's place.
-func (s *Search) matches(r *rule, n int, p string) bool {
-	for i := n - 1; i >= 0; i-- {
-		if p == "." || !match(r.keys[i], s.key(path.Base(p))) {
+// matches reports whether path ends with the names of p that are already found,
+// in the rule's place.
+func (s *Search) matches(p part, name string) bool {
+	for i := p.next - 1; i >= 0; i-- {
+		if name == "." || !match(p.rule.keys[i], s.key(path.Base(name))) {
 			return false
 		}
-		p = path.Dir(p)
+		name = path.Dir(name)
 	}
-	return isPlace(r.trace.In, p)
+	return isPlace(p.rule.trace.In, name)
 }
 
 // LookIn looks for the traces of a place that has a known path, such as
-// [campaign.Home], in root. A place can have several roots. root has to stay open
-// until Check returns.
+// [campaign.Home], in root. A place can have several roots. Nothing reports a
+// place that was never looked in, so the caller has to call this for each one
+// that the system has. root has to stay open until Check returns.
 func (s *Search) LookIn(ctx context.Context, place campaign.Place, root *safeio.Root) error {
 	for _, r := range s.direct[place] {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		s.look(root, ".", r, 0)
+		s.look(ctx, file{root, "."}, part{r, 0})
 	}
-	return nil
+	return ctx.Err()
 }
 
-// look finds the names of r from the index i on, below the folder dir. It resolves
-// one name at a time, so that os.Root never follows a link: on Windows it panics
-// on some, and a crash would end the scan.
-func (s *Search) look(root *safeio.Root, dir string, r *rule, i int) {
-	names := []string{r.names[i]}
-	if strings.Contains(r.names[i], "*") {
-		entries, err := root.ReadDir(dir)
-		if err != nil {
-			s.fail(file{root, dir}, err)
-			return
-		}
-		names = nil
-		for _, e := range entries {
-			if match(r.keys[i], s.key(e.Name())) {
-				names = append(names, e.Name())
-			}
-		}
+// look finds the rest of p in the folder dir. It resolves one name at a time, so
+// that os.Root never follows a link: on Windows it panics on some, and a crash
+// would end the scan. It stops early if ctx is done, which the caller checks.
+func (s *Search) look(ctx context.Context, dir file, p part) {
+	// Links can lead back to a folder above them, in any number of ways.
+	l := lookup{dir, p}
+	if s.looked[l] || ctx.Err() != nil {
+		return
 	}
-	for _, n := range names {
-		f := file{root, path.Join(dir, n)}
-		info, err := root.Lstat(f.path)
+	s.looked[l] = true
+	rest := part{p.rule, p.next + 1}
+	for _, n := range s.namesIn(dir, p) {
+		f := file{dir.root, path.Join(dir.path, n)}
+		info, err := f.root.Lstat(f.path)
 		if err != nil {
 			s.fail(f, err)
 			continue
 		}
-		isLink := info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0
+		isLink := safeio.IsLink(info.Mode())
 		switch {
-		case i == len(r.names)-1:
-			if info.IsDir() == r.folder || isLink {
-				s.add(f, r)
+		case rest.next == len(p.rule.names):
+			if info.IsDir() == p.rule.folder || isLink {
+				s.add(f, p.rule)
 			}
 		case isLink:
-			s.follow(f, r, i+1)
+			s.follow(ctx, f, rest)
 		case info.IsDir():
-			s.look(root, f.path, r, i+1)
+			s.look(ctx, f, rest)
 		}
 	}
 }
 
-// follow goes on with look in the folder that the link f leads to.
-func (s *Search) follow(f file, r *rule, i int) {
+// namesIn returns the names in the folder dir that the next name of p can be. One
+// without a * may not exist.
+func (s *Search) namesIn(dir file, p part) []string {
+	key := p.rule.keys[p.next]
+	if !strings.Contains(key, "*") {
+		return []string{p.rule.names[p.next]}
+	}
+	entries, err := dir.root.ReadDir(dir.path)
+	if err != nil {
+		s.fail(dir, err)
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		if match(key, s.key(e.Name())) {
+			names = append(names, e.Name())
+		}
+	}
+	return names
+}
+
+// follow looks for the rest of each part in the folder that the link f leads to.
+func (s *Search) follow(ctx context.Context, f file, parts ...part) {
 	target, err := resolve(f)
+	if err != nil {
+		s.errors[f] = err
+		return
+	}
+	info, err := target.root.Lstat(target.path)
 	if err != nil {
 		s.fail(f, err)
 		return
 	}
-	s.look(f.root, target, r, i)
+	if !info.IsDir() {
+		return
+	}
+	for _, p := range parts {
+		// Package managers link most packages to a folder that the walk knows as
+		// a package too. Looking there again would only take time.
+		if walked(p.rule.trace.In) && s.matches(p, target.path) {
+			continue
+		}
+		s.look(ctx, target, p)
+	}
 }
 
-// resolve returns where f leads if it is a link, and its own path if not. A link
-// out of the root, or to another link, is an error.
-func resolve(f file) (string, error) {
+// resolve returns where f leads if it is a link, and f if not. What a link leads
+// to may not exist. A link out of the root, or to another link, is an error.
+func resolve(f file) (file, error) {
 	link, err := f.root.IsSymlink(f.path)
 	if err != nil || !link {
-		return f.path, err
+		return f, err
 	}
 	target, err := f.root.LinkTarget(f.path)
 	if err != nil {
-		return "", err
+		return file{}, err
 	}
-	if link, err = f.root.IsSymlink(target); err != nil {
-		return "", err
+	link, err = f.root.IsSymlink(target)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return file{}, err
 	}
 	if link {
-		return "", fmt.Errorf("link %q: %w", f.path, safeio.ErrLinkTarget)
+		return file{}, fmt.Errorf("link %q: %w", f.path, safeio.ErrLinkTarget)
 	}
-	return target, nil
+	return file{f.root, target}, nil
 }
 
 // fail records that f couldn't be checked, unless that is because it isn't there.
+// It is for paths that were only a guess.
 func (s *Search) fail(f file, err error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		s.errors[f] = err
@@ -287,27 +360,35 @@ func (s *Search) fail(f file, err error) {
 // Check opens the files that have a trace's name and returns what is a trace. It
 // returns an error only if ctx is done, because the result would be incomplete.
 func (s *Search) Check(ctx context.Context) (*Result, error) {
-	for _, l := range s.links {
+	for f, parts := range s.links {
+		s.follow(ctx, f, parts...)
+	}
+	res := &Result{}
+	// Many links can lead to one file, which is read once.
+	names := map[file][]file{}
+	for f, rules := range s.found {
+		target, err := s.resolveFound(f)
+		if err != nil {
+			// The name alone is still a trace if the rule needs no more.
+			s.errors[f] = err
+			res.add(f, rules, func(r *rule) bool { return r.nameOnly() })
+			continue
+		}
+		names[target] = append(names[target], f)
+	}
+	// In order, so that it doesn't change from scan to scan which files are read
+	// before the budget is used up.
+	for _, target := range slices.SortedFunc(maps.Keys(names), compareFiles) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		s.follow(l.file, l.rule, l.rest)
+		s.check(ctx, target, names[target], res)
 	}
-	res := &Result{}
-	for f, rules := range s.found {
-		matched, err := check(ctx, f, rules)
-		if cerr := ctx.Err(); cerr != nil {
-			return nil, cerr
-		}
-		if err != nil {
-			s.fail(f, err)
-		}
-		for _, r := range matched {
-			res.Findings = append(res.Findings, Finding{r.pack, r.trace, f.root.Name(), f.path})
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	for _, f := range slices.Collect(maps.Keys(s.errors)) {
-		res.Errors = append(res.Errors, Error{f.root.Name(), inventory.FileError{Path: f.path, Err: s.errors[f]}})
+	for f, err := range s.errors {
+		res.Errors = append(res.Errors, Error{f.root.Name(), f.path, err})
 	}
 	slices.SortFunc(res.Findings, func(a, b Finding) int {
 		return cmp.Or(cmp.Compare(a.Root, b.Root), cmp.Compare(a.Path, b.Path), cmp.Compare(a.Pack.ID, b.Pack.ID),
@@ -317,6 +398,58 @@ func (s *Search) Check(ctx context.Context) (*Result, error) {
 		return cmp.Or(cmp.Compare(a.Root, b.Root), cmp.Compare(a.Path, b.Path))
 	})
 	return res, nil
+}
+
+// resolveFound returns the file or folder that f, which has the name of some
+// rules, stands for. If f is a link, it drops the rules for the other kind. That
+// f is gone by now is an error: a running attack may have moved it.
+func (s *Search) resolveFound(f file) (file, error) {
+	target, err := resolve(f)
+	if err != nil || target == f {
+		return target, err
+	}
+	info, err := target.root.Lstat(target.path)
+	if err != nil {
+		return file{}, err
+	}
+	s.found[f] = slices.DeleteFunc(s.found[f], func(r *rule) bool { return r.folder != info.IsDir() })
+	return target, nil
+}
+
+// check adds to res which of the files names, all of them target or links to it,
+// are traces.
+func (s *Search) check(ctx context.Context, target file, names []file, res *Result) {
+	var texts [][]byte
+	open := false
+	for _, f := range names {
+		for _, r := range s.found[f] {
+			open = open || !r.nameOnly()
+			for _, t := range r.trace.Contains {
+				texts = append(texts, []byte(t))
+			}
+		}
+	}
+	var c *content
+	if open {
+		var err error
+		if c, err = s.read(ctx, target, texts); err != nil {
+			for _, f := range names {
+				s.errors[f] = err
+			}
+		}
+	}
+	for _, f := range names {
+		res.add(f, s.found[f], func(r *rule) bool { return r.nameOnly() || c != nil && c.has(r.trace) })
+	}
+}
+
+// add adds a finding for each of rules that f is a trace of.
+func (res *Result) add(f file, rules []*rule, matches func(*rule) bool) {
+	for _, r := range rules {
+		if matches(r) {
+			res.Findings = append(res.Findings, Finding{r.pack, r.trace, f.root.Name(), f.path})
+		}
+	}
 }
 
 // index returns the position of f's trace in its pack.

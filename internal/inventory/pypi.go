@@ -28,6 +28,8 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/uvlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/wheelegg"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
+
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 // The limits keep what one file can take to a few seconds of CPU and about
@@ -633,7 +635,7 @@ func (f distFolders) visit(p string, d fs.DirEntry) {
 		if _, _, ok := distFolder(p); ok {
 			f[p] = true
 		}
-	case isMetadataName(path.Base(p)) && (d.Type().IsRegular() || isLink(d.Type())):
+	case isMetadataName(path.Base(p)) && (d.Type().IsRegular() || safeio.IsLink(d.Type())):
 		delete(f, path.Dir(p))
 	}
 }
