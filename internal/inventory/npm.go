@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"path"
 	"strings"
+	"unicode"
 
 	cpb "github.com/google/osv-scalibr/binary/proto/config_go_proto"
 	"github.com/google/osv-scalibr/extractor"
@@ -124,16 +125,12 @@ func (m installedManifest) Extract(_ context.Context, input *filesystem.ScanInpu
 	if err := json.Unmarshal(b, &fields); err != nil {
 		return scalibrinv.Inventory{Packages: []*extractor.Package{{Name: dirName}}}, err
 	}
-	var version string
-	if json.Unmarshal(fields["version"], &version) == nil {
-		version = cleanVersion(version)
-	}
+	version := cleanVersion(stringField(fields, "version"))
 	if version == "" {
 		err = errNoVersion
 	}
 	pkgs := []*extractor.Package{{Name: dirName, Version: version}}
-	var name string
-	if json.Unmarshal(fields["name"], &name) == nil && name != "" && name != dirName {
+	if name := stringField(fields, "name"); name != "" && name != dirName {
 		pkgs = append(pkgs, &extractor.Package{Name: name, Version: version})
 	}
 	return scalibrinv.Inventory{Packages: pkgs}, err
@@ -147,10 +144,26 @@ func (installedManifest) nameFromPath(path string) (name, version string) {
 }
 
 // cleanVersion returns version as npm publishes it: without spaces or a "v" or
-// "=" in front, and without build metadata.
+// "=" in front, and without build metadata. Editors use npm's parser, so it is
+// for extensions too. A folder renamed to another case can have a "V".
 func cleanVersion(version string) string {
-	version, _, _ = strings.Cut(strings.TrimLeft(version, "v= \t\r\n"), "+")
-	return strings.TrimSpace(version)
+	version, _, _ = strings.Cut(version, "+")
+	version = strings.TrimFunc(version, isVersionSpace)
+	return strings.TrimLeftFunc(version, func(r rune) bool { return strings.ContainsRune("vV=", r) || isVersionSpace(r) })
+}
+
+// isVersionSpace reports whether r can be white space around a version. Unlike
+// Go, JavaScript counts the byte order mark.
+func isVersionSpace(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
+
+// stringField returns the string at key in a JSON object, or "" if there is
+// none or it isn't a string.
+func stringField(object map[string]json.RawMessage, key string) string {
+	var s string
+	if json.Unmarshal(object[key], &s) != nil {
+		return ""
+	}
+	return s
 }
 
 // installedName returns the name of the installed package whose package.json

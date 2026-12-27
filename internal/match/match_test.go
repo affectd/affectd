@@ -30,6 +30,10 @@ const (
 	ecosystem = datapb.RangeType_RANGE_TYPE_ECOSYSTEM
 )
 
+// openVSX is what reports call the registry of the editors that can't use
+// Microsoft's. The inventory calls both VSCode.
+const openVSX inventory.Ecosystem = "VSCode:https://open-vsx.org"
+
 func introduced(v string) *datapb.Event {
 	return &datapb.Event{Event: &datapb.Event_Introduced{Introduced: v}}
 }
@@ -113,6 +117,9 @@ func fixtureReports() []*datapb.Record {
 			ranges("pypa", rng(ecosystem, introduced("0"), fixed("1.9.2"))), ranges("ghsa", rng(ecosystem, introduced("0"), fixed("1.9.1")))),
 		exploited("GHSA-0000-4", inventory.NPM, "lodash", ranges("ghsa", rng(semver, introduced("0"), fixed("4.18.0")))),
 		withdrawnExploited,
+		report("MAL-0000-8", openVSX, "FakePub.theme", versions("openssf", "5.1.0")),
+		report("MAL-0000-9", inventory.VSCode, "MixedPub.CasedName", every("openssf")),
+		report("MAL-0000-10", openVSX, "fakepub.nightly", ranges("openssf", rng(semver, introduced("0.9.0-next.3"), fixed("0.9.0")))),
 	}
 }
 
@@ -143,12 +150,21 @@ func TestMatchMalicious(t *testing.T) {
 		t.Errorf("infected-npm:\ngot  %+v\nwant %+v", got, want)
 	}
 
+	want = []Finding{
+		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "fakepub.nightly", Version: "0.9.0-next.4", Report: "MAL-0000-10", Source: "openssf"},
+		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "fakepub.theme", Version: "5.1.0", Report: "MAL-0000-8", Source: "openssf"},
+		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "mixedpub.casedname", Version: "0.4.0", Report: "MAL-0000-9", Source: "openssf"},
+	}
+	if got := find(t, scan(t, "editors"), fixtureReports()...); !slices.Equal(got, want) {
+		t.Errorf("editors:\ngot  %+v\nwant %+v", got, want)
+	}
+
 	clean := scan(t, "clean")
 	// The near misses only prove something if the scan found them.
 	for _, p := range []struct {
 		ecosystem     inventory.Ecosystem
 		name, version string
-	}{{npm, "fake-colors", "5.6.0"}, {npm, "Fake-stealer", "4.2.0"}, {npm, "fake-withdrawn", "1.0.0"}, {npm, "fake-pypi-only", "1.0.0"}, {inventory.PyPI, "fake-stealer", "4.2.0"}} {
+	}{{npm, "fake-colors", "5.6.0"}, {npm, "Fake-stealer", "4.2.0"}, {npm, "fake-withdrawn", "1.0.0"}, {npm, "fake-pypi-only", "1.0.0"}, {inventory.PyPI, "fake-stealer", "4.2.0"}, {inventory.VSCode, "fakepub.theme", "5.2.0"}} {
 		if !slices.ContainsFunc(clean, func(q inventory.Package) bool {
 			return q.Ecosystem == p.ecosystem && q.Name == p.name && q.Version == p.version
 		}) {
@@ -294,6 +310,10 @@ func TestFind(t *testing.T) {
 			[]Finding{{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.PyPI, Name: "foo-bar", Version: "1.0", Report: "MAL-1", Source: "a"}}},
 		{"npm doesn't", npm("1.0.0"), []*datapb.Record{report("MAL-1", inventory.NPM, "Fake", every("a"))}, nil},
 		{"another ecosystem", npm("1.0.0"), []*datapb.Record{report("MAL-1", inventory.PyPI, "fake", every("a"))}, nil},
+		{"one report about both registries of extensions",
+			[]inventory.Package{pkg(inventory.VSCode, "pub.ext", "1.0.0"), pkg(inventory.VSCode, "pub.ext", "2.0.0"), pkg(inventory.VSCode, "pub.ext", "3.0.0")},
+			[]*datapb.Record{report("MAL-1", inventory.VSCode, "pub.ext", versions("a", "1.0.0")), report("MAL-1", openVSX, "Pub.Ext", versions("a", "2.0.0"))},
+			[]Finding{{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0", Report: "MAL-1", Source: "a"}, {Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "2.0.0", Report: "MAL-1", Source: "a"}}},
 		// The builder splits a report with too many versions for one record.
 		{"in the second part of a report", npm("2.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0")), report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))},
@@ -379,7 +399,7 @@ type generator struct{ *rand.Rand }
 func (g generator) version() string { return fmt.Sprintf("1.%d.0", g.IntN(6)) }
 
 func (g generator) pkg() (inventory.Ecosystem, string) {
-	ecosystems := []inventory.Ecosystem{inventory.NPM, inventory.PyPI}
+	ecosystems := []inventory.Ecosystem{inventory.NPM, inventory.PyPI, inventory.VSCode, openVSX}
 	names := []string{"a", "a-b", "a_b", "A.b", "@s/a"}
 	return ecosystems[g.IntN(len(ecosystems))], names[g.IntN(len(names))]
 }
@@ -388,6 +408,9 @@ func (g generator) installed() []inventory.Package {
 	pkgs := make([]inventory.Package, g.IntN(8))
 	for i := range pkgs {
 		eco, name := g.pkg()
+		if eco == openVSX {
+			eco = inventory.VSCode
+		}
 		pkgs[i] = inventory.Package{Ecosystem: eco, Name: eco.Normalize(name), Version: g.version()}
 	}
 	return pkgs
@@ -417,7 +440,8 @@ func (g generator) records() []*datapb.Record {
 }
 
 func referenceMatch(p inventory.Package, rec *datapb.Record) bool {
-	return string(p.Ecosystem) == rec.GetEcosystem() && p.Name == p.Ecosystem.Normalize(rec.GetName()) && rec.GetWithdrawn() == 0 &&
+	ecosystem, _, _ := strings.Cut(rec.GetEcosystem(), ":")
+	return string(p.Ecosystem) == ecosystem && p.Name == p.Ecosystem.Normalize(rec.GetName()) && rec.GetWithdrawn() == 0 &&
 		slices.ContainsFunc(rec.GetAffected(), func(a *datapb.Affected) bool {
 			return slices.Contains(a.GetVersions(), p.Version) ||
 				slices.ContainsFunc(a.GetRanges(), func(r *datapb.Range) bool { return referenceInRange(p.Version, r) })
@@ -463,7 +487,7 @@ func FuzzVersion(f *testing.F) {
 		if len(installed) > 256 || len(listed) > 256 {
 			return // neither a scan nor the data file gives longer ones
 		}
-		for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI} {
+		for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI, inventory.VSCode} {
 			v := newVersion(eco, installed)
 			if listedBy(eco, versions("a", listed)).answer(v) != affected && installed == listed {
 				t.Errorf("%s: %q isn't found in a list of it", eco, installed)

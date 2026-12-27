@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "old-name": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["--no-install", "--api-key", "FAKE-api-key-0000", "fake-tickets-server"]
+    }
+  },
+  "projects": {}
+}

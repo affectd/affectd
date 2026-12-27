@@ -12,6 +12,8 @@ F09 finds the installed packages that the threat data reports as malicious, and 
 
 **Versions.** OSV-SCALIBR's `semantic` package reads and compares them, except for npm versions and the part of a PyPI version after the `+`, which affectd compares itself. `semantic` reads the numbers in those again for each comparison, which is slow for long versions, and orders npm's `1.0.0--1` differently than npm. Ranges follow the rules of the OSV schema. A version is affected if the report lists it or one of its ranges covers it. `v1.2.3` equals `1.2.3` and, for PyPI, `1.0` equals `1.0.0`. A PyPI version such as `1.0+cu118` is a rebuild of `1.0`, so it is affected if `1.0` is.
 
+**Editor extensions.** A report says which registry it is about, Microsoft's (`VSCode`) or Open VSX (`VSCode:https://open-vsx.org`). An installed extension doesn't, so a report about either one counts. IDs ignore case, and versions are compared like npm's.
+
 **Many versions.** Whoever publishes a malicious package decides how many versions a report lists and how long they are, and one cloned repository can name tens of thousands. So all the records of a report are put together into a sorted list of the points where being affected starts and stops, and each installed version is looked up in it with a binary search. Comparing every pair could keep a core busy for half an hour, and searching each record on its own for more than a minute.
 
 **Unknown versions.** Some packages have no known version, such as those installed from Git, and some versions can't be compared. If every version is affected, that is reported as certain. Otherwise the finding says that it can't be told whether this version is, and the user has to check.
@@ -30,6 +32,7 @@ F09 finds the installed packages that the threat data reports as malicious, and 
 - Of the 94 exploited vulnerabilities on 27 December 2026, 25 come from two databases, and 5 of those disagree about some versions.
 - A few attacks are in both kinds of report, such as the one on TanStack's packages. Their users get two findings for one package, which reports can group.
 - Users can get a finding for a package that is fine, when its version isn't known. Staying quiet would hide a real one.
+- The same goes for an extension with the same ID and version as a malicious one in the other registry.
 
 ## Alternatives considered
 
