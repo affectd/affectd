@@ -32,4 +32,4 @@ Performance and scale (affectd runs all day on someone else's laptop):
 - Add a benchmark (`func BenchmarkXxx` with `b.ReportAllocs()`) before optimising, and compare with `make bench-compare`.
 - Stream large files with decoders instead of reading them whole; preallocate slices and maps when the size is known.
 - Bound concurrency with `errgroup.Group.SetLimit`, never one goroutine per file.
-- Keep lookups O(1) by indexing threat data in maps keyed by ecosystem and name; never scan the whole index per package.
+- Match in one pass over the threat data, looking each report up in a map of the installed packages (decision 0019); never go through all the reports once per package.

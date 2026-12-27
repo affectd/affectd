@@ -3,13 +3,15 @@ package data
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 
 	"github.com/klauspost/compress/zstd"
-	"google.golang.org/protobuf/encoding/protodelim"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/affectd/affectd/internal/data/datapb"
 	"github.com/affectd/affectd/internal/safeio"
@@ -24,6 +26,18 @@ import (
 // stops at the first error from each.
 func Decode(ctx context.Context, r io.Reader, each func(*datapb.Record) error) (*datapb.Header, error) {
 	return decode(ctx, r, maxDecompressed, each)
+}
+
+// ReadWanted is [Read] for the records of the packages that wanted reports true
+// for, which is several times faster than reading them all. wanted gets the
+// ecosystem and the name as the record has them, and must not keep either.
+//
+// The other records are counted but not checked: every file is checked as a whole
+// before it is installed. Damage to the compressed file is still an error.
+func ReadWanted(ctx context.Context, dir string, wanted func(ecosystem, name []byte) bool, each func(*datapb.Record) error) (*datapb.Header, error) {
+	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) {
+		return decodeWanted(ctx, r, maxDecompressed, wanted, each)
+	})
 }
 
 // Read is [Decode] for the data file in dir. Its error wraps fs.ErrNotExist if
@@ -64,12 +78,18 @@ func readFile(ctx context.Context, dir string, read func(io.Reader) (*datapb.Hea
 // decode is Decode with the decompressed-size limit as a parameter, so tests
 // can lower it.
 func decode(ctx context.Context, r io.Reader, limit int64, each func(*datapb.Record) error) (*datapb.Header, error) {
+	return decodeWanted(ctx, r, limit, nil, each)
+}
+
+// decodeWanted is decode for the records that wanted reports true for, as in
+// [ReadWanted], or for all if it is nil.
+func decodeWanted(ctx context.Context, r io.Reader, limit int64, wanted func(ecosystem, name []byte) bool, each func(*datapb.Record) error) (*datapb.Header, error) {
 	dec, err := newDecoder(r)
 	if err != nil {
 		return nil, err
 	}
 	defer dec.Close()
-	return decodeStream(ctx, &cappedReader{r: dec, left: limit}, each)
+	return decodeStream(ctx, &cappedReader{r: dec, left: limit}, wanted, each)
 }
 
 // newDecoder returns a zstd decoder that runs in the calling goroutine and
@@ -83,8 +103,8 @@ func newDecoder(r io.Reader) (*zstd.Decoder, error) {
 	return dec, nil
 }
 
-// decodeStream checks a decompressed stream and passes its records to each.
-func decodeStream(ctx context.Context, r io.Reader, each func(*datapb.Record) error) (*datapb.Header, error) {
+// decodeStream checks a decompressed stream and passes the wanted records to each.
+func decodeStream(ctx context.Context, r io.Reader, wanted func(ecosystem, name []byte) bool, each func(*datapb.Record) error) (*datapb.Header, error) {
 	br := bufio.NewReaderSize(r, maxMessage)
 	h, err := readHeader(br)
 	if err != nil {
@@ -96,7 +116,7 @@ func decodeStream(ctx context.Context, r io.Reader, each func(*datapb.Record) er
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		err := unmarshalOptions.UnmarshalFrom(br, &rec)
+		msg, err := readMessage(br)
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -107,14 +127,12 @@ func decodeStream(ctx context.Context, r io.Reader, each func(*datapb.Record) er
 		if n > h.GetRecordCount() {
 			return nil, fmt.Errorf("%w: more records than the header's %d", ErrInvalid, h.GetRecordCount())
 		}
-		// A record of a kind this release doesn't know is skipped before it is
-		// checked, so a later minor version can shape new kinds differently.
-		// The message-size limit has already bounded it.
-		if !knownKind(rec.GetKind()) {
-			continue
+		ok, err := decodeRecord(msg, wanted, &rec)
+		if err != nil {
+			return nil, invalid(fmt.Sprintf("record %d", n), err)
 		}
-		if err := checkRecord(&rec); err != nil {
-			return nil, fmt.Errorf("%w: record %d: %w", ErrInvalid, n, err)
+		if !ok {
+			continue
 		}
 		if err := each(&rec); err != nil {
 			return nil, err
@@ -126,17 +144,97 @@ func decodeStream(ctx context.Context, r io.Reader, each func(*datapb.Record) er
 	return h, nil
 }
 
-// unmarshalOptions refuse a message over 64 KiB before reading it, and drop
-// fields a later minor version adds.
-var unmarshalOptions = protodelim.UnmarshalOptions{
-	MaxSize:          maxMessage,
-	UnmarshalOptions: proto.UnmarshalOptions{DiscardUnknown: true},
+// decodeRecord decodes msg into rec and checks it. ok is false if the record is to
+// be skipped.
+func decodeRecord(msg []byte, wanted func(ecosystem, name []byte) bool, rec *datapb.Record) (ok bool, err error) {
+	if wanted != nil {
+		// A record without a package is either of a kind this release doesn't know
+		// or invalid, which the code below tells.
+		if ecosystem, name, ok := recordPackage(msg); ok && !wanted(ecosystem, name) {
+			return false, nil
+		}
+	}
+	if err := unmarshalOptions.Unmarshal(msg, rec); err != nil {
+		return false, err
+	}
+	// A record of a kind this release doesn't know is skipped before it is
+	// checked, so a later minor version can shape new kinds differently.
+	// The message-size limit has already bounded it.
+	if !knownKind(rec.GetKind()) {
+		return false, nil
+	}
+	return true, checkRecord(rec)
+}
+
+// unmarshalOptions drop fields that a later minor version adds.
+var unmarshalOptions = proto.UnmarshalOptions{DiscardUnknown: true}
+
+// readMessage returns the next message in the stream, and io.EOF at its end. The
+// message is valid until the next read. One over 64 KiB is refused before it is
+// read, and br's buffer has to be that large.
+func readMessage(br *bufio.Reader) ([]byte, error) {
+	size, err := binary.ReadUvarint(br)
+	if err != nil {
+		return nil, err
+	}
+	if size > maxMessage {
+		return nil, fmt.Errorf("message is %d bytes, over %d", size, maxMessage)
+	}
+	msg, err := br.Peek(int(size))
+	if errors.Is(err, io.EOF) {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, err
+	}
+	_, err = br.Discard(len(msg)) // it leaves the buffer as it is
+	return msg, err
+}
+
+// The numbers of the fields in a Record that name its package.
+var (
+	ecosystemField = recordField("ecosystem")
+	nameField      = recordField("name")
+)
+
+func recordField(name protoreflect.Name) protowire.Number {
+	return new(datapb.Record).ProtoReflect().Descriptor().Fields().ByName(name).Number()
+}
+
+// recordPackage returns the package that the encoded record msg is about,
+// without decoding the rest. ok is false if msg doesn't have both parts of it.
+func recordPackage(msg []byte) (ecosystem, name []byte, ok bool) {
+	for len(msg) > 0 {
+		num, typ, n := protowire.ConsumeTag(msg)
+		if n < 0 {
+			return nil, nil, false
+		}
+		msg = msg[n:]
+		if n = protowire.ConsumeFieldValue(num, typ, msg); n < 0 {
+			return nil, nil, false
+		}
+		if typ == protowire.BytesType {
+			// If a field is there twice, the last counts, as for proto.Unmarshal.
+			switch num {
+			case ecosystemField:
+				ecosystem, _ = protowire.ConsumeBytes(msg)
+			case nameField:
+				name, _ = protowire.ConsumeBytes(msg)
+			}
+		}
+		msg = msg[n:]
+	}
+	return ecosystem, name, len(ecosystem) > 0 && len(name) > 0
 }
 
 // readHeader reads and checks the first message of a decompressed stream.
-func readHeader(r protodelim.Reader) (*datapb.Header, error) {
+func readHeader(br *bufio.Reader) (*datapb.Header, error) {
+	msg, err := readMessage(br)
+	if err != nil {
+		return nil, invalid("header", err)
+	}
 	h := new(datapb.Header)
-	if err := unmarshalOptions.UnmarshalFrom(r, h); err != nil {
+	if err := unmarshalOptions.Unmarshal(msg, h); err != nil {
 		return nil, invalid("header", err)
 	}
 	if h.GetFormatMajor() != 1 {

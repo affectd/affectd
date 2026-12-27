@@ -566,7 +566,7 @@ func (m installedMetadata) Extract(ctx context.Context, input *filesystem.ScanIn
 	listed := slices.ContainsFunc(inv.Packages, func(p *extractor.Package) bool {
 		// Directory names have "_" where the version has "-", and some have no
 		// version.
-		return PyPI.normalize(p.Name) == PyPI.normalize(name) &&
+		return PyPI.Normalize(p.Name) == PyPI.Normalize(name) &&
 			(version == "" || strings.ReplaceAll(p.Version, "-", "_") == strings.ReplaceAll(version, "-", "_"))
 	})
 	if !listed {

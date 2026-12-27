@@ -54,19 +54,37 @@ const (
 	Docker Ecosystem = "Docker"
 )
 
-// normalize returns the one spelling of a package's name that the ecosystem's
+// Normalize returns the one spelling of a package's name that the ecosystem's
 // registry treats as equal to name. PyPI ignores case and doesn't tell "-",
 // "_" and "." apart; editors ignore the case of an extension's ID; npm names
 // are exact.
-func (e Ecosystem) normalize(name string) string {
+func (e Ecosystem) Normalize(name string) string {
 	switch e {
 	case PyPI:
+		if normalizedPyPI(name) {
+			return name
+		}
 		return pypipurl.MakePackageURL(name, "").Name
 	case VSCode:
 		return strings.ToLower(name)
 	default:
 		return name
 	}
+}
+
+// normalizedPyPI reports whether name is surely normalised already. Most names in
+// the threat data are, and normalising one takes a regular expression, which is
+// most of the time that matching takes otherwise.
+func normalizedPyPI(name string) bool {
+	for i := range len(name) {
+		switch c := name[i]; {
+		case 'a' <= c && c <= 'z', '0' <= c && c <= '9':
+		case c == '-' && i > 0 && name[i-1] != '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Package is one installed version of a package.

@@ -218,7 +218,7 @@ func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 	id := publisher + "." + name
 	if version == "" {
 		err = errNoVersion
-		inFolder := func(p Package) bool { return p.Name == VSCode.normalize(id) }
+		inFolder := func(p Package) bool { return p.Name == VSCode.Normalize(id) }
 		if slices.ContainsFunc(namedByFolder(path.Dir(input.Path)), inFolder) {
 			return scalibrinv.Inventory{}, err
 		}
@@ -263,7 +263,7 @@ func namedByFolder(p string) []Package {
 	for _, m := range versionStart.FindAllStringIndex(folder, -1) {
 		id, version, _ := identity(&extractor.Package{Name: folder[:m[0]], Version: folder[m[0]+1:]})
 		if publisher, name, _ := strings.Cut(id, "."); publisher != "" && name != "" {
-			pkgs = append(pkgs, Package{Ecosystem: VSCode, Name: VSCode.normalize(id), Version: version})
+			pkgs = append(pkgs, Package{Ecosystem: VSCode, Name: VSCode.Normalize(id), Version: version})
 		}
 	}
 	return pkgs

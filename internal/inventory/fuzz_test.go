@@ -21,6 +21,8 @@ import (
 
 	"github.com/affectd/affectd/internal/fakemachine"
 	"github.com/affectd/affectd/internal/safeio"
+
+	"github.com/google/osv-scalibr/extractor/filesystem/language/python/pypipurl"
 )
 
 // fuzzNames are the files the npm extractors read, so every one of them
@@ -173,7 +175,7 @@ func FuzzExtractPyPI(f *testing.F) {
 			t.Fatalf("scan error = %v", err)
 		}
 		for _, p := range res.Packages {
-			if p.Ecosystem != PyPI || p.Name == "" || p.Name != PyPI.normalize(p.Name) || !slices.Equal(p.Locations, []string{name}) {
+			if p.Ecosystem != PyPI || p.Name == "" || p.Name != PyPI.Normalize(p.Name) || !slices.Equal(p.Locations, []string{name}) {
 				t.Errorf("package %+v, want a PyPI package with a normalised name, found in %q", p, name)
 			}
 		}
@@ -217,7 +219,7 @@ func FuzzExtractExtensions(f *testing.F) {
 			t.Fatalf("scan error = %v", err)
 		}
 		for _, p := range res.Packages {
-			if p.Ecosystem != VSCode || p.Name == "" || p.Name != VSCode.normalize(p.Name) || slices.ContainsFunc(p.Locations, func(l string) bool { return l != name && l != path.Dir(name) }) {
+			if p.Ecosystem != VSCode || p.Name == "" || p.Name != VSCode.Normalize(p.Name) || slices.ContainsFunc(p.Locations, func(l string) bool { return l != name && l != path.Dir(name) }) {
 				t.Errorf("package %+v, want an extension with a normalised name, found in %q or its folder", p, name)
 			}
 		}
@@ -287,6 +289,19 @@ func FuzzCheckTOML(f *testing.F) {
 		}
 		if checkTOML(append(slices.Clip(data), nested...)) == nil {
 			t.Errorf("checkTOML misses a nested value after %q", data)
+		}
+	})
+}
+
+// FuzzNormalizePyPI checks the names that Normalize takes as they are against the
+// rule itself.
+func FuzzNormalizePyPI(f *testing.F) {
+	for _, name := range []string{"requests", "foo-bar", "foo--bar", "-foo-", "foo-", "Foo.Bar", "foo_bar", "foo-_bar", "é", "K", ""} {
+		f.Add(name)
+	}
+	f.Fuzz(func(t *testing.T, name string) {
+		if got, want := PyPI.Normalize(name), pypipurl.MakePackageURL(name, "").Name; got != want {
+			t.Errorf("Normalize(%q) = %q, want %q", name, got, want)
 		}
 	})
 }

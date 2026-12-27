@@ -140,7 +140,7 @@ func (l *launcher) pkg(spec string) MCPPackage {
 	if likeCredential(version) && !strings.HasPrefix(version, digestPrefix) {
 		version = ""
 	}
-	return MCPPackage{Ecosystem: l.ecosystem, Name: l.ecosystem.normalize(name), Version: version}
+	return MCPPackage{Ecosystem: l.ecosystem, Name: l.ecosystem.Normalize(name), Version: version}
 }
 
 // findLauncher returns the launcher with this name, or nil if there is none or it
