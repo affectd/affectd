@@ -446,6 +446,10 @@ func serversWithSecret(before, secret, after string) map[string]any {
 		servers[program] = map[string]any{"command": program, "args": append(slices.Clone(start), value)}
 		servers[program+" with a version"] = map[string]any{"command": program, "args": append(slices.Clone(start), "server@"+value)}
 	}
+	for option, program := range map[string]string{"-p": "npx", "--package": "npx", "--from": "uvx"} {
+		servers[option] = map[string]any{"command": program, "args": []string{option, "server", option, value, value}}
+		servers[option+" with a version"] = map[string]any{"command": program, "args": []string{option + "=server@" + value, option, "server==" + value}}
+	}
 	// These end the user name and password, or the default value, so what
 	// follows isn't in the same place any more.
 	if !strings.ContainsAny(value, `/\?#`) {

@@ -37,9 +37,11 @@ type MCPServer struct {
 	// is empty for a server that the tool connects to. It ends in "…" if the
 	// configuration has more in the same place, such as arguments.
 	Command string
-	// Package is what Command runs if it is a launcher: npx, uvx, docker, or
-	// Windows' cmd with one of them. It is empty for any other program, even one
-	// that also runs a package, such as bunx or a script.
+	// Package is what Command is asked for if it is a launcher: npx, uvx, docker,
+	// or Windows' cmd with one of them. A server with more than one package is
+	// listed once for each. For bunx, npm exec and uv tool run, the package is
+	// always unknown. Package is empty for any other program, even one that also
+	// runs a package, such as pnpm or a script.
 	Package MCPPackage
 	// URL is the scheme, host and port that the tool connects to, without the
 	// rest of the address. It is empty for a server that the tool starts, and
@@ -377,8 +379,9 @@ func (p *mcpParser) servers(project string) error {
 }
 
 // server reads the entry called name. It is several servers if it has both a
-// command and an address, since the tools differ in which they use, or if
-// either starts with a variable that has a default value.
+// command and an address, since the tools differ in which they use, if either
+// starts with a variable that has a default value, or if the command is a launcher
+// that is asked for more than one package.
 func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 	if err := p.ctx.Err(); err != nil {
 		return nil, err
@@ -397,12 +400,9 @@ func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 		}
 	}
 	server := MCPServer{Name: mcpName(name), Project: project}
-	var servers []MCPServer
-	for _, program := range mcpPrograms(e.command) {
-		s := server
-		s.Command = program
-		s.Package = launchedPackage(program, e.args)
-		servers = append(servers, s)
+	servers, commandErr := p.commandServers(&server, &e)
+	if commandErr != nil {
+		return servers, commandErr
 	}
 	for _, address := range append(mcpAddresses(e.url), mcpAddresses(e.serverURL)...) {
 		s := server
@@ -412,17 +412,47 @@ func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 	return servers, err
 }
 
+// commandServers returns server once for each program that e's command can be, and
+// for each package of that program.
+func (p *mcpParser) commandServers(server *MCPServer, e *mcpEntry) ([]MCPServer, error) {
+	var servers []MCPServer
+	for _, program := range mcpPrograms(e.command) {
+		s := *server
+		s.Command = program
+		args := e.args
+		if cut, _ := strings.CutSuffix(program, leftOut); cut != program && cut != "" {
+			_, line, _ := strings.Cut(e.command, cut)
+			args = slices.Concat(strings.FieldsFunc(line, aroundCommand), args)
+		}
+		for i, pkg := range launchedPackages(program, args, e.known) {
+			if i > 0 {
+				// Without this, a small file could give millions of long entries.
+				if p.limits.servers == 0 {
+					return servers, ErrIncomplete
+				}
+				p.limits.servers--
+				if err := p.countText(len(s.Name) + len(s.Command)); err != nil {
+					return servers, err
+				}
+			}
+			s.Package = pkg
+			servers = append(servers, s)
+		}
+	}
+	return servers, nil
+}
+
 // mcpEntry is what is looked at in a server's entry.
 type mcpEntry struct {
 	command, url, serverURL string
-	// args is empty if something else could change what they mean to a
-	// launcher, which then runs an unknown package.
-	args []string
+	args                    []string
+	// known is whether nothing else in the entry can change what the arguments
+	// mean to a launcher. If something can, it runs an unknown package.
+	known bool
 }
 
 func (p *mcpParser) entry() (mcpEntry, error) {
-	var e mcpEntry
-	known := true // what the arguments mean
+	e := mcpEntry{known: true}
 	err := p.members(func(key string) (err error) {
 		switch key {
 		case "command":
@@ -432,10 +462,10 @@ func (p *mcpParser) entry() (mcpEntry, error) {
 		case "env":
 			var changes bool
 			changes, err = p.changesLauncher()
-			known = known && !changes
+			e.known = e.known && !changes
 		case "cwd", "envFile", "__proto__":
 			// The settings that a launcher reads can be there, or any other field.
-			known = false
+			e.known = false
 			err = p.dec.SkipValue()
 		case "url":
 			e.url, err = p.text()
@@ -443,21 +473,19 @@ func (p *mcpParser) entry() (mcpEntry, error) {
 			e.serverURL, err = p.text()
 		default:
 			if p.checkCase(key, "command", "args", "env", "cwd", "envFile", "url", "serverUrl") {
-				known = false
+				e.known = false
 			}
 			err = p.dec.SkipValue()
 		}
 		return err
 	})
-	if !known || err != nil {
-		e.args = nil
-	}
+	e.known = e.known && err == nil
 	return e, err
 }
 
 // arguments reads the list of strings that comes next. Anything else in it is
 // "", and anything else than a list has none. If there are more than maxMCPArgs,
-// leftOut stands for the rest.
+// leftOut stands for the rest. Those before an error are returned with it.
 func (p *mcpParser) arguments() ([]string, error) {
 	if p.dec.PeekKind() != jsontext.KindBeginArray {
 		return nil, p.dec.SkipValue()
@@ -469,7 +497,7 @@ func (p *mcpParser) arguments() ([]string, error) {
 	for p.dec.PeekKind() != jsontext.KindEndArray {
 		if len(args) > maxMCPArgs {
 			if err := p.dec.SkipValue(); err != nil {
-				return nil, err
+				return args, err
 			}
 			continue
 		}
@@ -478,7 +506,7 @@ func (p *mcpParser) arguments() ([]string, error) {
 			err = p.countText(len(arg))
 		}
 		if err != nil {
-			return nil, err
+			return args, err
 		}
 		if len(args) == maxMCPArgs {
 			arg = leftOut
@@ -662,6 +690,9 @@ func trimURL(s string) string {
 
 func ignoredAroundURL(r rune) bool { return r <= ' ' }
 
+// aroundCommand reports whether r can be around a command or its arguments.
+func aroundCommand(r rune) bool { return strings.ContainsRune(" \t\r\n\"'", r) }
+
 // mcpPrograms returns the program in a configuration's command, once for each
 // way to read it, or nothing if the command is blank. The command is normally
 // only a program, but it can be a whole command line.
@@ -669,12 +700,11 @@ func mcpPrograms(command string) []string {
 	if len(command) > maxMCPValueSize {
 		return []string{leftOut}
 	}
-	const around = " \t\r\n\"'"
 	var programs []string
-	for _, reading := range readings(strings.TrimLeft(command, around)) {
-		reading = strings.TrimLeft(reading, around) // a default may start with these too
+	for _, reading := range readings(strings.TrimLeftFunc(command, aroundCommand)) {
+		reading = strings.TrimLeftFunc(reading, aroundCommand) // a default may start with these too
 		program := programPattern.FindString(reading)
-		if strings.Trim(reading[len(program):], around) != "" {
+		if strings.TrimFunc(reading[len(program):], aroundCommand) != "" {
 			program += leftOut
 		}
 		if program != "" {

@@ -8,18 +8,22 @@ import (
 	"unicode"
 )
 
-// MCPPackage is the package that a launcher such as npx is asked to run as an MCP
-// server, if nothing known in the server's entry can make it another one. It says
-// what to look up, and is never proof that a server is safe. What the entry
-// doesn't show can still change what runs: a program of the same name that is
-// already installed or in the project's own package.json, a project's .npmrc, a
-// launcher that the project brings, a folder mounted into a container, or an
-// environment variable that affectd doesn't know.
+// MCPPackage is a package that a server's entry asks a launcher such as npx for,
+// if nothing known in the entry can make it another one. It says what to look up.
+// It is what the configuration asks for, not proof of what runs, and never means
+// that a server is safe:
+//
+//   - A package named by --package or --from is downloaded, but the program that
+//     runs can be any other, such as node with a file of the project.
+//   - What the entry doesn't show can change what runs: a program of the same name
+//     that is already installed or in the project's own package.json, a project's
+//     .npmrc, a launcher that the project brings, a folder mounted into a
+//     container, or an environment variable that affectd doesn't know.
 type MCPPackage struct {
 	// Ecosystem is where the launcher gets its packages. It is empty if the
 	// command isn't a launcher that affectd knows. If Ecosystem is set and Name
-	// is empty, it is unknown which package runs. For Windows' cmd, a launcher's
-	// name anywhere in its arguments is enough for that.
+	// is empty, a package runs, but it is unknown which. For Windows' cmd, a
+	// launcher's name anywhere in its arguments is enough for that.
 	Ecosystem Ecosystem
 	// Name is normalised like [Package.Name]. A Docker image's name is the short
 	// form that Docker prints, without "docker.io/" and "library/".
@@ -36,27 +40,34 @@ type MCPPackage struct {
 // package is unknown, because the option could, or could take the next argument
 // as its value.
 type launcher struct {
-	ecosystem  Ecosystem
-	subcommand string   // what has to come first, if anything
+	ecosystem Ecosystem
+	// command is what the program has to be told to run a package, if it does
+	// other things too: the ways to write each word of it.
+	command [][]string
+	// named are the options whose value is a package to download. The program to
+	// run then has an argument of its own.
+	named      []string
+	subcommand string   // what has to come first for the package to be known, if anything
 	flags      []string // options without a value
 	options    []string // options with a value
 	// value matches the values that the options may have. Any will do if it is nil.
 	value *regexp.Regexp
 	// parse splits the argument that names the package. The name is empty if
-	// the argument is anything else, such as a URL or a folder.
+	// the argument is anything else, such as a URL or a folder. If parse is nil,
+	// the package is always unknown.
 	parse func(spec string) (name, version string)
 }
 
-// "--package" and "--from" aren't here, because the program to run then has an
-// argument of its own, and can be from the system or the project.
 var launchers = map[string]*launcher{
 	"npx": {
 		ecosystem: NPM,
+		named:     []string{"-p", "--package"},
 		flags:     []string{"-y", "--yes", "--no-install", "-q", "--quiet", "--offline", "--prefer-offline", "--prefer-online"},
 		parse:     parseNpmSpec,
 	},
 	"uvx": {
 		ecosystem: PyPI,
+		named:     []string{"--from"},
 		flags:     []string{"-q", "--quiet", "-v", "--verbose", "--isolated", "--offline", "-n", "--no-cache", "--refresh"},
 		options:   []string{"-p", "--python"},
 		value:     regexp.MustCompile(`^\d+(?:\.\d+)*$`), // a path would be to a program
@@ -74,36 +85,97 @@ var launchers = map[string]*launcher{
 		},
 		parse: parseImage,
 	},
+	// npm also takes the start of a command that no other one has.
+	"npm":  {ecosystem: NPM, command: [][]string{{"exec", "exe", "x"}}},
+	"bunx": {ecosystem: NPM},
+	"bun":  {ecosystem: NPM, command: [][]string{{"x"}}},
+	"uv":   {ecosystem: PyPI, command: [][]string{{"tool"}, {"run", "uvx"}}},
 }
 
 // maxSpecLen bounds the argument that names a package. A longer one is unknown.
 const maxSpecLen = 256
 
-// launchedPackage returns the package that program runs with these arguments.
-// program is a command as mcpPrograms returns it.
-func launchedPackage(program string, args []string) MCPPackage {
+// launchedPackages returns the packages that program is asked for with these
+// arguments. There is always at least one, which is empty if program isn't a
+// launcher. program is a command as mcpPrograms returns it. known is whether
+// nothing else in the server's entry can change which packages those are.
+func launchedPackages(program string, args []string, known bool) []MCPPackage {
 	name, sure := launcherName(program)
+	l := findLauncher(name, args)
 	if name == "cmd" {
-		inner, innerArgs, innerSure := cmdLauncher(args)
-		name, args, sure = inner, innerArgs, sure && innerSure
+		var innerSure bool
+		l, args, innerSure = cmdLauncher(args)
+		sure = sure && innerSure
 	}
-	l, ok := launchers[name]
-	if !ok {
-		return MCPPackage{}
+	if l == nil {
+		return []MCPPackage{{}}
 	}
+	var specs []string
+	if known && sure && l.parse != nil {
+		specs = l.specs(args)
+	}
+	if len(specs) == 0 {
+		return []MCPPackage{{Ecosystem: l.ecosystem}}
+	}
+	packages := make([]MCPPackage, len(specs))
+	for i, spec := range specs {
+		packages[i] = l.pkg(spec)
+	}
+	return packages
+}
+
+// pkg returns the package that spec names.
+func (l *launcher) pkg(spec string) MCPPackage {
 	unknown := MCPPackage{Ecosystem: l.ecosystem}
-	spec := l.spec(args)
-	if !sure || len(spec) > maxSpecLen {
+	if len(spec) > maxSpecLen {
 		return unknown
 	}
-	pkg, version := l.parse(spec)
-	if likeCredential(pkg) {
+	name, version := l.parse(spec)
+	if likeCredential(name) {
 		return unknown
 	}
 	if likeCredential(version) && !strings.HasPrefix(version, digestPrefix) {
 		version = ""
 	}
-	return MCPPackage{Ecosystem: l.ecosystem, Name: l.ecosystem.normalize(pkg), Version: version}
+	return MCPPackage{Ecosystem: l.ecosystem, Name: l.ecosystem.normalize(name), Version: version}
+}
+
+// findLauncher returns the launcher with this name, or nil if there is none or it
+// does something else with these arguments.
+func findLauncher(name string, args []string) *launcher {
+	l := launchers[name]
+	if l == nil || !mayStart(args, l.command) {
+		return nil
+	}
+	return l
+}
+
+// variable matches an argument that is only a variable, so it can be any word.
+var variable = regexp.MustCompile(`^\$\{[^{}]*\}$`)
+
+// mayStart reports whether args can start with command. Options can come before
+// each of its words. Which of them take a value isn't known, so a word after one
+// can be its value or not.
+func mayStart(args []string, command [][]string) bool {
+	if len(command) == 0 {
+		return true
+	}
+	mayBeValue := false
+	for i, arg := range args {
+		switch {
+		case arg == leftOut:
+			return true
+		case strings.HasPrefix(arg, "-"):
+			mayBeValue = !strings.Contains(arg, "=")
+		case slices.Contains(command[0], arg) && mayStart(args[i+1:], command[1:]):
+			return true
+		case mayBeValue:
+			mayBeValue = false
+		default:
+			return variable.MatchString(arg)
+		}
+	}
+	return false
 }
 
 // likeCredential reports whether s has a capital letter, or a long run of
@@ -156,12 +228,16 @@ func specialToCmd(r rune) bool {
 // cmdLauncher returns the launcher that Windows' cmd starts with these arguments,
 // as in "cmd /c npx -y server", which is how npx is started there, and the
 // launcher's own arguments. If cmd could read them in any other way, such as more
-// than one command, sure is false, and name is the first launcher among them.
-func cmdLauncher(args []string) (name string, rest []string, sure bool) {
+// than one command, sure is false, and l is the first launcher among them. l is
+// nil if there is none.
+func cmdLauncher(args []string) (l *launcher, rest []string, sure bool) {
 	if len(args) > 1 && strings.EqualFold(args[0], "/c") {
 		words := slices.Clone(args[1:])
 		if len(words) == 1 {
-			words = strings.Split(words[0], " ")
+			words = strings.SplitN(words[0], " ", maxMCPArgs+1)
+			if len(words) > maxMCPArgs {
+				words[maxMCPArgs] = leftOut
+			}
 		}
 		plain := true
 		for i, word := range words {
@@ -172,30 +248,53 @@ func cmdLauncher(args []string) (name string, rest []string, sure bool) {
 				words[i] = ""
 			}
 		}
-		name, sure = launcherName(words[0])
-		if _, known := launchers[name]; known && plain {
-			return name, words[1:], sure
+		name, sure := launcherName(words[0])
+		if launchers[name] != nil && plain {
+			return findLauncher(name, words[1:]), words[1:], sure
 		}
 	}
+	return anyLauncher(args), nil, false
+}
+
+// anyLauncher returns the first launcher that Windows' cmd could start with these
+// arguments, or nil if there is none.
+func anyLauncher(args []string) *launcher {
+	// What is still missing of the commands of the launchers so far. Where an
+	// option's value ends can't be told, so the rest may be anywhere after them.
+	missing := map[*launcher][][]string{}
 	for _, arg := range args {
 		for word := range strings.FieldsFuncSeq(arg, specialToCmd) {
-			name, _ = launcherName(word)
-			if _, ok := launchers[name]; ok {
-				return name, nil, false
+			for l, command := range missing {
+				if !slices.Contains(command[0], word) {
+					continue
+				}
+				if len(command) == 1 {
+					return l
+				}
+				missing[l] = command[1:]
+			}
+			name, _ := launcherName(word)
+			switch l := launchers[name]; {
+			case l == nil || missing[l] != nil:
+			case l.command == nil:
+				return l
+			default:
+				missing[l] = l.command
 			}
 		}
 	}
-	return "", nil, false
+	return nil
 }
 
-// spec returns the argument that names the package, or "" if that isn't clear.
-func (l *launcher) spec(args []string) string {
+// specs returns the arguments that name a package, or none if that isn't clear.
+func (l *launcher) specs(args []string) []string {
 	if l.subcommand != "" {
 		if len(args) == 0 || args[0] != l.subcommand {
-			return ""
+			return nil
 		}
 		args = args[1:]
 	}
+	var named []string
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		if args[0] == "--" {
 			args = args[1:]
@@ -206,15 +305,23 @@ func (l *launcher) spec(args []string) string {
 			continue
 		}
 		option, value, rest := cutOption(args)
-		if value == "" || !slices.Contains(l.options, option) || l.value != nil && !l.value.MatchString(value) {
-			return ""
+		switch {
+		case value == "":
+			return nil
+		case slices.Contains(l.named, option):
+			named = append(named, value)
+		case !slices.Contains(l.options, option) || l.value != nil && !l.value.MatchString(value):
+			return nil
 		}
 		args = rest
 	}
-	if len(args) == 0 {
-		return ""
+	if len(named) == 0 {
+		return args[:min(1, len(args))]
 	}
-	return args[0]
+	if len(args) > 0 && (args[0] == "" || args[0] == leftOut || strings.HasPrefix(args[0], "$")) {
+		return nil // it could be another option
+	}
+	return named
 }
 
 // cutOption splits the option and its value off args. The value is empty if there
