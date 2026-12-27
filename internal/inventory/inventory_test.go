@@ -35,9 +35,7 @@ func scanDir(t testing.TB, dir string) *Result {
 // the fixture holds that isn't here is deliberately left out: the projects'
 // own package.json files, the workspace's link in node_modules, a
 // package.json that sits inside a package without being one, npm's hidden
-// lockfile in node_modules, a lockfile that a dependency shipped, and a
-// package-lock.json beside an npm-shrinkwrap.json, which npm ignores in
-// favour of the shrinkwrap.
+// lockfile in node_modules, and a lockfile that a dependency shipped.
 var npmProject = []Package{
 	{NPM, "@fakescope/pnpm-only", "1.0.0", []string{"pnpm-app/pnpm-lock.yaml"}},
 	{NPM, "@fakescope/util", "2.1.0", []string{"node_modules/@fakescope/util/package.json", "package-lock.json"}},
@@ -70,6 +68,8 @@ var npmProject = []Package{
 	// lists it.
 	{NPM, "vendored", "1.0.0", []string{"package-lock.json"}},
 	{NPM, "vscode-engine", "1.0.0", []string{"node_modules/vscode-engine/package.json"}},
+	// Beside an npm-shrinkwrap.json, which npm 12 no longer reads.
+	{NPM, "wrappy", "1.0.2", []string{"shrinkwrap-app/package-lock.json"}},
 }
 
 func TestInventoryNpm(t *testing.T) {
@@ -84,12 +84,17 @@ func TestInventoryNpm(t *testing.T) {
 func TestInventoryNpmCrafted(t *testing.T) {
 	const (
 		npm1, npm2   = "npm-lock-1/package-lock.json", "npm-lock-2/package-lock.json"
+		npm3, npm3r  = "npm-lock-3/package-lock.json", "npm-lock-3-resolved/package-lock.json"
+		npm12        = "npm-12/package-lock.json"
+		npmYarn      = "npm-yarn/yarn.lock"
 		pnpm, merge  = "pnpm-9/pnpm-lock.yaml", "pnpm-9-merge/pnpm-lock.yaml"
 		yarn1, yarn4 = "yarn-1/yarn.lock", "yarn-4/yarn.lock"
 	)
 	res := scanDir(t, filepath.Join("..", "..", "testdata", "fixtures", "npm-crafted"))
 	assertPackages(t, res.Packages, []Package{
+		{NPM, "evil-behind-shrinkwrap", "6.6.6", []string{npm12}},
 		{NPM, "evil-escaped", "6.6.6", []string{yarn1}},
+		{NPM, "evil-range", "", []string{npm3}},
 		{NPM, "evil-renamed", "6.6.6", []string{pnpm}},
 		{NPM, "evil-resolution", "6.6.6", []string{yarn4}},
 		{NPM, "evil-second-name", "6.6.6", []string{yarn1}},
@@ -99,13 +104,16 @@ func TestInventoryNpmCrafted(t *testing.T) {
 		{NPM, "local-folder", "", []string{pnpm}},
 		{NPM, "safe", "1.0.0", []string{merge, pnpm}},
 		{NPM, "safe", "6.6.6", []string{yarn1, yarn4}},
+		{NPM, "safe-beside-yarn", "1.0.0", []string{"npm-yarn/package-lock.json", npmYarn}},
 		{NPM, "safe-in-packages", "1.0.0", []string{npm2}},
 	})
 	assertErrors(t, res, map[string]error{
-		npm1:  ErrUnparsable, // an alias written as "NPM:"
-		npm2:  ErrIncomplete, // a package that only npm 6 sees
-		merge: ErrIncomplete, // a package that YAML merges in
-		yarn1: ErrIncomplete, // an entry with two versions
+		npm1:    ErrUnparsable, // an alias written as "NPM:"
+		npm2:    ErrIncomplete, // a package that only npm 6 sees
+		npmYarn: ErrIncomplete, // an alias in place of an address
+		npm3r:   ErrUnparsable, // an alias in place of an address
+		merge:   ErrIncomplete, // a package that YAML merges in
+		yarn1:   ErrIncomplete, // an entry with two versions
 	})
 }
 
@@ -261,5 +269,19 @@ func TestInventoryInstalledManifest(t *testing.T) {
 				t.Errorf("Errors = %v, want one %v", res.Errors, tt.wantErr)
 			}
 		})
+	}
+}
+
+// Deep inside a package, too, nothing says that the root is in one.
+func TestInventoryRootInsidePackage(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"node_modules/evil/lib", "node_modules/.pnpm/evil@6.6.6", "Node_Modules/@scope/evil/a/b",
+		"lib/site-packages/evil/lib", "lib/dist-packages/evil/a/b",
+	} {
+		fakemachine.WriteFiles(t, dir, map[string]string{name + "/requirements.txt": "six==1.16.0\n"})
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
+		}
 	}
 }

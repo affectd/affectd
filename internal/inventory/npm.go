@@ -18,8 +18,6 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/pnpmlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/yarnlock"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
-
-	"github.com/affectd/affectd/internal/safeio"
 )
 
 // npmExtractors returns the extractors for npm packages: the lockfiles of
@@ -32,10 +30,10 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 		guard        func(fileExtractor) fileExtractor
 		maxSize      int64
 	}{
-		{packagelockjson.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkPackageLock} }, maxPackageLockSize},
+		{packagelockjson.New, func(ex fileExtractor) fileExtractor { return packageLockfile{ex} }, maxPackageLockSize},
 		{pnpmlock.New, func(ex fileExtractor) fileExtractor { return pnpmLockfile{ex} }, maxPnpmLockSize},
 		{yarnlock.New, func(ex fileExtractor) fileExtractor { return yarnLockfile{ex} }, maxYarnLockSize},
-		{bunlock.New, func(ex fileExtractor) fileExtractor { return strictLockfile{ex, checkBunLock} }, maxBunLockSize},
+		{bunlock.New, func(ex fileExtractor) fileExtractor { return bunLockfile{ex} }, maxBunLockSize},
 	}
 	exs := make([]ecosystemExtractor, 0, len(lockfiles)+1)
 	for _, l := range lockfiles {
@@ -55,8 +53,8 @@ func npmExtractors() ([]ecosystemExtractor, error) {
 // limit is reported as too large; those of its packages that are installed are
 // still found through node_modules.
 const (
-	// maxPackageLockSize holds roughly 1,000 packages as npm writes them.
-	maxPackageLockSize = 512 << 10
+	// maxPackageLockSize holds about 8,000 packages as npm writes them.
+	maxPackageLockSize = 4 << 20
 	// maxPnpmLockSize holds about 20,000 packages.
 	maxPnpmLockSize = 4 << 20
 	// maxYarnLockSize holds over 10,000 packages.
@@ -114,7 +112,7 @@ func (installedManifest) FileRequired(api filesystem.FileAPI) bool {
 // If the manifest gives no version, the names are reported without one, together
 // with an error.
 func (m installedManifest) Extract(_ context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {
-	dirName := m.nameFromPath(input.Path)
+	dirName, _ := m.nameFromPath(input.Path)
 	b, err := io.ReadAll(input.Reader)
 	if err != nil {
 		return scalibrinv.Inventory{}, err // the scanner reports nameFromPath
@@ -141,10 +139,11 @@ func (m installedManifest) Extract(_ context.Context, input *filesystem.ScanInpu
 	return scalibrinv.Inventory{Packages: pkgs}, err
 }
 
-// nameFromPath returns the name of the package whose manifest is at path.
-func (installedManifest) nameFromPath(path string) string {
-	name, _ := installedName(path)
-	return name
+// nameFromPath returns the name of the package whose manifest is at path. The
+// path doesn't hold its version.
+func (installedManifest) nameFromPath(path string) (name, version string) {
+	name, _ = installedName(path)
+	return name, ""
 }
 
 // cleanVersion returns version as npm publishes it: without spaces or a "v" or
@@ -228,16 +227,4 @@ func holdsPackages(p string) bool {
 		p = path.Dir(p)
 	}
 	return strings.EqualFold(path.Base(p), "node_modules")
-}
-
-// hidesPackages reports whether the link at path p stands for a folder of
-// installed packages, and leads to one where the scan doesn't look for them or
-// gives them another scope. The links that npm and pnpm make are to the folders of
-// single packages.
-func hidesPackages(root *safeio.Root, p string) bool {
-	if !holdsPackages(p) {
-		return false
-	}
-	target, err := root.LinkTarget(p)
-	return err != nil || !holdsPackages(target) || !strings.EqualFold(path.Base(target), path.Base(p))
 }

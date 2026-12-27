@@ -13,6 +13,8 @@ import (
 // Hostile holds the paths, relative to the directory given to AddHostile and
 // with forward slashes, of the entries a scan is expected to report as errors.
 type Hostile struct {
+	// Link is a symlink to a file outside the directory.
+	Link string
 	// Oversized is a sparse file of the size given to AddHostile.
 	Oversized string
 	// Unreadable is a directory that no one but root may list. Tests that
@@ -58,7 +60,7 @@ func AddHostile(tb testing.TB, dir, name string, content []byte, size int64) Hos
 	// TempDir's own cleanup.
 	tb.Cleanup(func() { _ = os.Chmod(unreadable, 0o700) }) //nolint:gosec // restores a test directory so TempDir can remove it
 
-	return Hostile{Oversized: "oversized/" + name, Unreadable: "unreadable"}
+	return Hostile{Link: "escape-file/" + name, Oversized: "oversized/" + name, Unreadable: "unreadable"}
 }
 
 func symlink(tb testing.TB, target, link string) {

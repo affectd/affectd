@@ -117,7 +117,8 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 	return &File{ctx: ctx, f: f, name: name, size: size, remaining: limit}, nil
 }
 
-// IsSymlink reports whether name, relative to the root, is itself a symlink.
+// IsSymlink reports whether name, relative to the root, is itself a symlink or a
+// Windows junction, which Go calls irregular.
 // [Root.Open] follows one that stays inside the root, and [Root.WalkDir]
 // doesn't.
 func (r *Root) IsSymlink(name string) (bool, error) {
@@ -125,7 +126,7 @@ func (r *Root) IsSymlink(name string) (bool, error) {
 	if err != nil {
 		return false, pathError("lstat", name, err)
 	}
-	return info.Mode()&fs.ModeSymlink != 0, nil
+	return info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0, nil
 }
 
 // LinkTarget returns where the symlink name leads, relative to the root. The
@@ -149,15 +150,14 @@ func (r *Root) LinkTarget(name string) (string, error) {
 		if c != '/' {
 			continue
 		}
-		info, err := r.root.Lstat(resolved[:i])
+		link, err := r.IsSymlink(resolved[:i])
 		if errors.Is(err, fs.ErrNotExist) {
 			break
 		}
 		if err != nil {
 			return "", pathError("readlink", name, err)
 		}
-		// Go calls a Windows junction irregular, not a symlink.
-		if info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0 {
+		if link {
 			return "", pathError("readlink", name, ErrLinkTarget)
 		}
 	}

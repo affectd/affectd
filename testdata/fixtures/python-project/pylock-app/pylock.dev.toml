@@ -1,0 +1,7 @@
+lock-version = "1.0"
+created-by = "pdm"
+
+[[packages]]
+name = "iniconfig"
+version = "2.0.0"
+wheels = [{name = "iniconfig-2.0.0-py3-none-any.whl", hashes = {sha256 = "FAKE0000000000000000000000000000000000000000000000000000000014"}}]

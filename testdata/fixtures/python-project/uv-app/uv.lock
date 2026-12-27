@@ -1,0 +1,29 @@
+version = 1
+revision = 2
+requires-python = ">=3.12"
+
+[[package]]
+name = "toolz"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/toolz-1.0.0.tar.gz", hash = "sha256:FAKE0000000000000000000000000000000000000000000000000000000008", size = 66790 }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/toolz-1.0.0-py3-none-any.whl", hash = "sha256:FAKE0000000000000000000000000000000000000000000000000000000009", size = 56383 },
+]
+
+[[package]]
+name = "uv-app"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "toolz" },
+]
+
+[package.optional-dependencies]
+fast = [
+    { name = "toolz" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "toolz", marker = "extra == 'fast'", specifier = ">=1.0" }]
+provides-extras = ["fast"]
