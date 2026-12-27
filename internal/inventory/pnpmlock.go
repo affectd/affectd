@@ -12,8 +12,9 @@ import (
 )
 
 // pnpmLockfile reads a pnpm-lock.yaml. SCALIBR's extractor chooses the files but
-// doesn't read them: its YAML parser takes a minute for 1 MiB of small keys, and
-// it leaves out packages without a version and those only in "snapshots".
+// doesn't read them: its YAML parser takes time with the square of the number of
+// keys, and it leaves out packages without a version and those only in
+// "snapshots".
 type pnpmLockfile struct{ fileExtractor }
 
 // Extract reads the form that pnpm writes. What isn't in that form is reported
@@ -86,7 +87,7 @@ func (r *pnpmReader) read(line string) error {
 	case indent < 4 || r.entry == nil || !r.entry.hasFields:
 		r.incomplete = true
 	}
-	if r.entries > maxTextLockEntries {
+	if r.entries > maxLockEntries {
 		return errLockfileEntries
 	}
 	return nil
@@ -224,7 +225,7 @@ func (r *pnpmReader) endDocument() {
 func (r *pnpmReader) result() (scalibrinv.Inventory, error) {
 	r.endEntry()
 	r.endDocument()
-	if r.entries > maxTextLockEntries {
+	if r.entries > maxLockEntries {
 		return scalibrinv.Inventory{}, errLockfileEntries
 	}
 	for _, e := range r.snapshots {
