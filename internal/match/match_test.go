@@ -109,7 +109,7 @@ func scan(t *testing.T, fixture string) []inventory.Package {
 		t.Fatal(err)
 	}
 	defer root.Close() //nolint:errcheck // read-only
-	res, err := inventory.Scan(t.Context(), root)
+	res, err := inventory.Scan(t.Context(), root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

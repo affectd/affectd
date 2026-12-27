@@ -164,7 +164,7 @@ func TestInventoryUnreadableRoot(t *testing.T) {
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if res, err := Scan(t.Context(), root); !errors.Is(err, fs.ErrClosed) || res != nil {
+	if res, err := Scan(t.Context(), root, nil); !errors.Is(err, fs.ErrClosed) || res != nil {
 		t.Errorf("Scan(closed root) = %v, %v; want no result and fs.ErrClosed", res, err)
 	}
 }
@@ -177,18 +177,18 @@ func TestInventoryPackagesRoot(t *testing.T) {
 		"node_modules/@scope/evil/package.json": `{"name":"@scope/evil","version":"6.6.6"}`,
 	})
 	for _, name := range []string{"node_modules", "node_modules/@scope", "node_modules/evil", "node_modules/@scope/evil"} {
-		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name)), nil); !errors.Is(err, ErrPackagesRoot) || res != nil {
 			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
 		}
 	}
 	if err := os.Symlink("node_modules", filepath.Join(dir, "deps")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, "deps"))); !errors.Is(err, ErrPackagesRoot) {
+	if _, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, "deps")), nil); !errors.Is(err, ErrPackagesRoot) {
 		t.Errorf("Scan(link to node_modules) = %v, want ErrPackagesRoot", err)
 	}
 	t.Chdir(filepath.Join(dir, "node_modules"))
-	if _, err := Scan(t.Context(), openRoot(t, ".")); !errors.Is(err, ErrPackagesRoot) {
+	if _, err := Scan(t.Context(), openRoot(t, "."), nil); !errors.Is(err, ErrPackagesRoot) {
 		t.Errorf("Scan(.) in node_modules = %v, want ErrPackagesRoot", err)
 	}
 }

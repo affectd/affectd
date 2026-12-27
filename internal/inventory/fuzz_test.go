@@ -62,7 +62,7 @@ func FuzzExtractNpm(f *testing.F) {
 		dir := t.TempDir()
 		fakemachine.WriteFiles(t, dir, map[string]string{name: string(data)})
 
-		res, err := scan(t.Context(), openRoot(t, dir), exs)
+		res, err := scan(t.Context(), openRoot(t, dir), exs, nil)
 		if err != nil {
 			t.Fatalf("scan error = %v", err)
 		}
@@ -163,7 +163,7 @@ func FuzzExtractPyPI(f *testing.F) {
 		dir := t.TempDir()
 		fakemachine.WriteFiles(t, dir, map[string]string{name: string(data)})
 
-		res, err := scan(t.Context(), openRoot(t, dir), exs)
+		res, err := scan(t.Context(), openRoot(t, dir), exs, nil)
 		if err != nil {
 			t.Fatalf("scan error = %v", err)
 		}

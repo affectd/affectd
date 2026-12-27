@@ -137,7 +137,12 @@ var (
 // hide packages are reported in Result.Errors. It returns an error only if root
 // is an installed package or a folder of them, or the walk itself fails, such as
 // when ctx is done or root can't be read.
-func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
+//
+// Scan calls visit, unless it is nil, for root itself and each file, folder and
+// link in it that it could list, with its path as [safeio.Root.WalkDir] gives it. Going
+// through a disk takes far longer than looking at names, so whatever else needs
+// every name shares this walk.
+func Scan(ctx context.Context, root *safeio.Root, visit func(path string, d fs.DirEntry)) (*Result, error) {
 	inPackage, err := inInstalledPackage(root.Name())
 	if err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
@@ -153,7 +158,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return scan(ctx, root, append(npm, pypi...))
+	return scan(ctx, root, append(npm, pypi...), visit)
 }
 
 // inInstalledPackage reports whether the folder dir is an installed package, or is
@@ -189,7 +194,7 @@ func inInstalledPackage(dir string) (bool, error) {
 	return false, nil
 }
 
-func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
+func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor, visit func(path string, d fs.DirEntry)) (*Result, error) {
 	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}, dists: distFolders{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
 		if err != nil && path == "." {
@@ -201,6 +206,9 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			s.errors = append(s.errors, FileError{path, err})
 			s.npm.unreadable(path)
 			return nil //nolint:nilerr // the error is kept in s.errors
+		}
+		if visit != nil {
+			visit(path, d)
 		}
 		s.npm.visit(path, d)
 		s.dists.visit(path, d)

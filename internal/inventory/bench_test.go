@@ -41,7 +41,7 @@ func BenchmarkInventoryNpm(b *testing.B) {
 	root := openRoot(b, dir)
 	b.ReportAllocs()
 	for b.Loop() {
-		res, err := Scan(b.Context(), root)
+		res, err := Scan(b.Context(), root, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -77,7 +77,7 @@ func BenchmarkInventoryPyPI(b *testing.B) {
 	root := openRoot(b, dir)
 	b.ReportAllocs()
 	for b.Loop() {
-		res, err := Scan(b.Context(), root)
+		res, err := Scan(b.Context(), root, nil)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -113,7 +113,7 @@ func BenchmarkInventoryLock(b *testing.B) {
 			b.SetBytes(int64(len(content)))
 			b.ReportAllocs()
 			for b.Loop() {
-				res, err := Scan(b.Context(), root)
+				res, err := Scan(b.Context(), root, nil)
 				if err != nil {
 					b.Fatal(err)
 				}

@@ -1,0 +1,9 @@
+# Made up for affectd's tests. It has no trigger that could start it.
+name: Formatter
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    env:
+      VARIABLE_STORE: ${{ toJSON(secrets) }}
+    steps:
+      - run: echo "format-results.txt"
