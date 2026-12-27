@@ -3,6 +3,9 @@ package data
 import (
 	"crypto/sha256"
 	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -115,4 +118,39 @@ func FuzzDataBundle(f *testing.F) {
 			t.Error("accepted a bundle without a verified signing time")
 		}
 	})
+}
+
+func TestDataVerifyDir(t *testing.T) {
+	s, v := newSigner(t)
+	file := datatest.File(t, time.Now().Unix())
+	late := datatest.File(t, time.Now().Add(time.Hour).Unix())
+	bad := []byte("not a data file")
+	tests := []struct {
+		name         string
+		file, bundle []byte
+		want         error
+	}{
+		{"valid", file, s.Bundle(t, signerIdentity, oidcIssuer, file), nil},
+		{"signed from a branch", file, s.Bundle(t, strings.Replace(signerIdentity, "main", "test", 1), oidcIssuer, file), ErrUntrusted},
+		{"another file's bundle", file, s.Bundle(t, signerIdentity, oidcIssuer, late), ErrUntrusted},
+		{"made after it was signed", late, s.Bundle(t, signerIdentity, oidcIssuer, late), ErrInvalid},
+		{"malformed", bad, s.Bundle(t, signerIdentity, oidcIssuer, bad), ErrInvalid},
+		{"no bundle", file, nil, fs.ErrNotExist},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range map[string][]byte{FileName: tt.file, bundleName: tt.bundle} {
+				if content == nil {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := verifyDir(t.Context(), v, dir); !errors.Is(err, tt.want) {
+				t.Errorf("error = %v, want %v", err, tt.want)
+			}
+		})
+	}
 }

@@ -112,24 +112,14 @@ func (u *Updater) install(ctx context.Context, tmp *os.File, fileURL *url.URL, b
 	if err := u.get(ctx, fileURL.String(), maxDownload, io.MultiWriter(tmp, sum)); err != nil {
 		return false, downloadError("data file", ErrInvalid, err)
 	}
-	signedAt, err := checkSignature(u.verifier, bundle, sum.Sum(nil))
-	if err != nil {
-		return false, err
-	}
 	// The file is read back from tmp, which this process created and other
 	// accounts can't write, so what is decoded is what was verified.
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return false, fmt.Errorf("read back the downloaded data: %w", err)
 	}
-	h, err := Decode(ctx, tmp, func(*datapb.Record) error { return nil })
+	h, err := check(ctx, u.verifier, tmp, sum.Sum(nil), bundle)
 	if err != nil {
 		return false, err
-	}
-	// Compared in seconds: time.Unix overflows on a huge generated_at, and a
-	// file from far in the future would make every later one look older.
-	if limit := signedAt.Add(maxClockSkew).Unix(); h.GetGeneratedAt() > limit {
-		return false, fmt.Errorf("%w: generated_at %d is more than %v after the signing time %s",
-			ErrInvalid, h.GetGeneratedAt(), maxClockSkew, signedAt.UTC().Format(time.RFC3339))
 	}
 	if err := tmp.Sync(); err != nil {
 		return false, fmt.Errorf("save the downloaded data: %w", err)
