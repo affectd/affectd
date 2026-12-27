@@ -1,0 +1,27 @@
+// Package datapb stands in for protoc-gen-go output, which uses unsafe and
+// groups its imports its own way. Only those rules are lifted for generated
+// files here, so the rules that protect users still reject the rest.
+package datapb
+
+import (
+	"example.com/lintfixture/internal/ai"
+	"math/rand"
+	"os"
+	"unsafe"
+)
+
+// Data uses unsafe as generated code does, which must not be rejected.
+var Data = unsafe.StringData("data")
+
+// Endpoint keeps the mixed import group in use.
+const Endpoint = ai.Endpoint
+
+// Read reads a file without safeio.
+func Read() ([]byte, error) {
+	return os.ReadFile("data") // want: forbidigo
+}
+
+// Pick uses a weak random number generator, which gosec still rejects.
+func Pick() int {
+	return rand.Int() // want: gosec
+}
