@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "notes": {
+      "url": "https://notes.example.com/mcp",
+      "transport": "http",
+      "oauthClientSecret": "FAKE-oauth-secret-0000"
+    }
+  }
+}

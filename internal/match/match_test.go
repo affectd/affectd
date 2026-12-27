@@ -30,6 +30,10 @@ const (
 	ecosystem = datapb.RangeType_RANGE_TYPE_ECOSYSTEM
 )
 
+// openVSX is what reports call the registry of the editors that can't use
+// Microsoft's. The inventory calls both VSCode.
+const openVSX inventory.Ecosystem = "VSCode:https://open-vsx.org"
+
 func introduced(v string) *datapb.Event {
 	return &datapb.Event{Event: &datapb.Event_Introduced{Introduced: v}}
 }
@@ -55,6 +59,15 @@ func report(id string, eco inventory.Ecosystem, name string, affected ...*datapb
 	return &datapb.Record{Id: id, Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: string(eco), Name: name, Affected: affected}
 }
 
+// exploited returns a record of a vulnerability in a package that CISA lists as
+// exploited.
+func exploited(id string, eco inventory.Ecosystem, name string, affected ...*datapb.Affected) *datapb.Record {
+	r := report(id, eco, name, affected...)
+	r.Kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
+	r.Exploited = []*datapb.Exploitation{{Source: "cisa-kev", ReportedAt: 1}}
+	return r
+}
+
 func versions(source string, v ...string) *datapb.Affected {
 	return &datapb.Affected{Source: source, Versions: v}
 }
@@ -75,9 +88,9 @@ func dataDir(tb testing.TB, file []byte) string {
 	return dir
 }
 
-func malicious(tb testing.TB, installed []inventory.Package, recs ...*datapb.Record) []Finding {
+func find(tb testing.TB, installed []inventory.Package, recs ...*datapb.Record) []Finding {
 	tb.Helper()
-	got, err := Malicious(tb.Context(), dataDir(tb, datatest.File(tb, 1, recs...)), installed)
+	got, err := Find(tb.Context(), dataDir(tb, datatest.File(tb, 1, recs...)), installed)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -88,8 +101,8 @@ func malicious(tb testing.TB, installed []inventory.Package, recs ...*datapb.Rec
 func fixtureReports() []*datapb.Record {
 	withdrawn := report("MAL-0000-6", inventory.NPM, "fake-withdrawn")
 	withdrawn.Withdrawn = 1
-	exploited := report("GHSA-0000", inventory.NPM, "lodash", every("ghsa"))
-	exploited.Kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
+	withdrawnExploited := exploited("GHSA-0000-5", inventory.NPM, "express", every("ghsa"))
+	withdrawnExploited.Withdrawn = 1
 	return []*datapb.Record{
 		report("MAL-0000-1", inventory.NPM, "fake-stealer", every("openssf")),
 		report("MAL-0000-2", inventory.NPM, "fake-colors", versions("openssf", "5.6.1")),
@@ -98,7 +111,15 @@ func fixtureReports() []*datapb.Record {
 		report("MAL-0000-5", inventory.NPM, "fake-git-dep", versions("openssf", "2.0.0")),
 		withdrawn,
 		report("MAL-0000-7", inventory.PyPI, "fake-pypi-only", every("openssf")),
-		exploited,
+		exploited("GHSA-0000-1", inventory.NPM, "fake-renderer", ranges("ghsa", rng(semver, introduced("19.0.0"), fixed("19.0.1")), rng(semver, introduced("19.1.0"), fixed("19.1.2")))),
+		exploited("GHSA-0000-2", inventory.NPM, "fake-bundler", ranges("ghsa", rng(semver, introduced("6.2.0"), fixed("6.2.3")))),
+		exploited("PYSEC-0000-3", inventory.PyPI, "fake-agent-server",
+			ranges("pypa", rng(ecosystem, introduced("0"), fixed("1.9.2"))), ranges("ghsa", rng(ecosystem, introduced("0"), fixed("1.9.1")))),
+		exploited("GHSA-0000-4", inventory.NPM, "lodash", ranges("ghsa", rng(semver, introduced("0"), fixed("4.18.0")))),
+		withdrawnExploited,
+		report("MAL-0000-8", openVSX, "FakePub.theme", versions("openssf", "5.1.0")),
+		report("MAL-0000-9", inventory.VSCode, "MixedPub.CasedName", every("openssf")),
+		report("MAL-0000-10", openVSX, "fakepub.nightly", ranges("openssf", rng(semver, introduced("0.9.0-next.3"), fixed("0.9.0")))),
 	}
 }
 
@@ -117,16 +138,25 @@ func scan(t *testing.T, fixture string) []inventory.Package {
 }
 
 func TestMatchMalicious(t *testing.T) {
-	const npm = inventory.NPM
+	const npm, malicious = inventory.NPM, datapb.Kind_KIND_MALICIOUS
 	want := []Finding{
-		{Ecosystem: npm, Name: "@fakescope/fake-worm", Version: "1.0.3", Report: "MAL-0000-4", Source: "openssf"},
-		{Ecosystem: npm, Name: "fake-colors", Version: "5.6.1", Report: "MAL-0000-2", Source: "openssf"},
-		{Ecosystem: npm, Name: "fake-debug", Version: "4.4.2", Report: "MAL-0000-3", Source: "openssf"},
-		{Ecosystem: npm, Name: "fake-git-dep", Report: "MAL-0000-5", Source: "openssf", VersionUnclear: true},
-		{Ecosystem: npm, Name: "fake-stealer", Version: "4.2.0", Report: "MAL-0000-1", Source: "openssf"},
+		{Kind: malicious, Ecosystem: npm, Name: "@fakescope/fake-worm", Version: "1.0.3", Report: "MAL-0000-4", Source: "openssf"},
+		{Kind: malicious, Ecosystem: npm, Name: "fake-colors", Version: "5.6.1", Report: "MAL-0000-2", Source: "openssf"},
+		{Kind: malicious, Ecosystem: npm, Name: "fake-debug", Version: "4.4.2", Report: "MAL-0000-3", Source: "openssf"},
+		{Kind: malicious, Ecosystem: npm, Name: "fake-git-dep", Report: "MAL-0000-5", Source: "openssf", VersionUnclear: true},
+		{Kind: malicious, Ecosystem: npm, Name: "fake-stealer", Version: "4.2.0", Report: "MAL-0000-1", Source: "openssf"},
 	}
-	if got := malicious(t, scan(t, "infected-npm"), fixtureReports()...); !slices.Equal(got, want) {
+	if got := find(t, scan(t, "infected-npm"), fixtureReports()...); !slices.Equal(got, want) {
 		t.Errorf("infected-npm:\ngot  %+v\nwant %+v", got, want)
+	}
+
+	want = []Finding{
+		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "fakepub.nightly", Version: "0.9.0-next.4", Report: "MAL-0000-10", Source: "openssf"},
+		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "fakepub.theme", Version: "5.1.0", Report: "MAL-0000-8", Source: "openssf"},
+		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "mixedpub.casedname", Version: "0.4.0", Report: "MAL-0000-9", Source: "openssf"},
+	}
+	if got := find(t, scan(t, "editors"), fixtureReports()...); !slices.Equal(got, want) {
+		t.Errorf("editors:\ngot  %+v\nwant %+v", got, want)
 	}
 
 	clean := scan(t, "clean")
@@ -134,15 +164,31 @@ func TestMatchMalicious(t *testing.T) {
 	for _, p := range []struct {
 		ecosystem     inventory.Ecosystem
 		name, version string
-	}{{npm, "fake-colors", "5.6.0"}, {npm, "Fake-stealer", "4.2.0"}, {npm, "fake-withdrawn", "1.0.0"}, {npm, "fake-pypi-only", "1.0.0"}, {inventory.PyPI, "fake-stealer", "4.2.0"}} {
+	}{{npm, "fake-colors", "5.6.0"}, {npm, "Fake-stealer", "4.2.0"}, {npm, "fake-withdrawn", "1.0.0"}, {npm, "fake-pypi-only", "1.0.0"}, {inventory.PyPI, "fake-stealer", "4.2.0"}, {inventory.VSCode, "fakepub.theme", "5.2.0"}} {
 		if !slices.ContainsFunc(clean, func(q inventory.Package) bool {
 			return q.Ecosystem == p.ecosystem && q.Name == p.name && q.Version == p.version
 		}) {
 			t.Errorf("the clean fixture has no %v", p)
 		}
 	}
-	if got := malicious(t, clean, fixtureReports()...); len(got) != 0 {
+	if got := find(t, clean, fixtureReports()...); len(got) != 0 {
 		t.Errorf("clean: %+v, want nothing", got)
+	}
+}
+
+func TestMatchExploited(t *testing.T) {
+	const kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
+	want := []Finding{
+		{Kind: kind, Ecosystem: inventory.PyPI, Name: "fake-agent-server", Version: "1.9.1", Report: "PYSEC-0000-3", Source: "pypa", SourcesDisagree: true},
+		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-bundler", Version: "6.2.0", Report: "GHSA-0000-2", Source: "ghsa"},
+		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-renderer", Version: "19.1.0", Report: "GHSA-0000-1", Source: "ghsa"},
+	}
+	installed := scan(t, "kev-project")
+	if len(installed) != 6 {
+		t.Errorf("kev-project has %d packages, want 6 with the ones that aren't affected", len(installed))
+	}
+	if got := find(t, installed, fixtureReports()...); !slices.Equal(got, want) {
+		t.Errorf("kev-project:\ngot  %+v\nwant %+v", got, want)
 	}
 }
 
@@ -233,7 +279,7 @@ func TestVersionSet(t *testing.T) {
 	}
 }
 
-func TestMaliciousReports(t *testing.T) {
+func TestFind(t *testing.T) {
 	pkg := func(eco inventory.Ecosystem, name, version string) inventory.Package {
 		return inventory.Package{Ecosystem: eco, Name: name, Version: version, Locations: []string{"x"}}
 	}
@@ -241,7 +287,7 @@ func TestMaliciousReports(t *testing.T) {
 		return []inventory.Package{pkg(inventory.NPM, "fake", version)}
 	}
 	found := func(version, id, source string) Finding {
-		return Finding{Ecosystem: inventory.NPM, Name: "fake", Version: version, Report: id, Source: source}
+		return Finding{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.NPM, Name: "fake", Version: version, Report: id, Source: source}
 	}
 	with := func(f Finding, edit func(*Finding)) Finding { edit(&f); return f }
 	disagree := func(f *Finding) { f.SourcesDisagree = true }
@@ -261,9 +307,13 @@ func TestMaliciousReports(t *testing.T) {
 		{"PyPI spells the name in another way",
 			[]inventory.Package{pkg(inventory.PyPI, "foo-bar", "1.0")},
 			[]*datapb.Record{report("MAL-1", inventory.PyPI, "Foo__Bar", every("a"))},
-			[]Finding{{Ecosystem: inventory.PyPI, Name: "foo-bar", Version: "1.0", Report: "MAL-1", Source: "a"}}},
+			[]Finding{{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.PyPI, Name: "foo-bar", Version: "1.0", Report: "MAL-1", Source: "a"}}},
 		{"npm doesn't", npm("1.0.0"), []*datapb.Record{report("MAL-1", inventory.NPM, "Fake", every("a"))}, nil},
 		{"another ecosystem", npm("1.0.0"), []*datapb.Record{report("MAL-1", inventory.PyPI, "fake", every("a"))}, nil},
+		{"one report about both registries of extensions",
+			[]inventory.Package{pkg(inventory.VSCode, "pub.ext", "1.0.0"), pkg(inventory.VSCode, "pub.ext", "2.0.0"), pkg(inventory.VSCode, "pub.ext", "3.0.0")},
+			[]*datapb.Record{report("MAL-1", inventory.VSCode, "pub.ext", versions("a", "1.0.0")), report("MAL-1", openVSX, "Pub.Ext", versions("a", "2.0.0"))},
+			[]Finding{{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0", Report: "MAL-1", Source: "a"}, {Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "2.0.0", Report: "MAL-1", Source: "a"}}},
 		// The builder splits a report with too many versions for one record.
 		{"in the second part of a report", npm("2.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0")), report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))},
@@ -283,37 +333,40 @@ func TestMaliciousReports(t *testing.T) {
 		{"both sources list it", npm("1.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0"), every("b"))},
 			[]Finding{found("1.0.0", "MAL-1", "a")}},
+		{"malicious and exploited", npm("1.0.0"),
+			[]*datapb.Record{exploited("GHSA-1", inventory.NPM, "fake", every("ghsa")), report("MAL-1", inventory.NPM, "fake", every("a"))},
+			[]Finding{with(found("1.0.0", "GHSA-1", "ghsa"), func(f *Finding) { f.Kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY }), found("1.0.0", "MAL-1", "a")}},
 		{"the version isn't known", npm(""),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))},
 			[]Finding{with(found("", "MAL-1", "a"), unclear)}},
 	}
 	for _, tt := range tests {
-		if got := malicious(t, tt.installed, tt.recs...); !slices.Equal(got, tt.want) {
+		if got := find(t, tt.installed, tt.recs...); !slices.Equal(got, tt.want) {
 			t.Errorf("%s:\ngot  %+v\nwant %+v", tt.name, got, tt.want)
 		}
 	}
 }
 
 // Whatever goes wrong gives an error, so that it can't be taken for no findings.
-func TestMaliciousErrors(t *testing.T) {
+func TestFindErrors(t *testing.T) {
 	installed := []inventory.Package{{Ecosystem: inventory.NPM, Name: "fake", Version: "1.0.0"}}
-	if _, err := Malicious(t.Context(), t.TempDir(), installed); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := Find(t.Context(), t.TempDir(), installed); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("without a file: %v, want fs.ErrNotExist", err)
 	}
 	file := datatest.File(t, 1, report("MAL-1", inventory.NPM, "fake", every("a")), datatest.Record("npm", "other"))
 	for _, n := range []int{0, len(file) / 2, len(file) - 1} {
-		if got, err := Malicious(t.Context(), dataDir(t, file[:n]), installed); !errors.Is(err, data.ErrInvalid) || got != nil {
+		if got, err := Find(t.Context(), dataDir(t, file[:n]), installed); !errors.Is(err, data.ErrInvalid) || got != nil {
 			t.Errorf("cut to %d bytes: %v, %v; want data.ErrInvalid", n, got, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Malicious(ctx, dataDir(t, file), installed); !errors.Is(err, context.Canceled) {
+	if _, err := Find(ctx, dataDir(t, file), installed); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v, want context.Canceled", err)
 	}
 }
 
-// FuzzMatchReference compares Malicious with a much simpler matcher that reads
+// FuzzMatchReference compares Find with a much simpler matcher that reads
 // every record for each package, on small generated inventories and data.
 func FuzzMatchReference(f *testing.F) {
 	for seed := range uint64(50) {
@@ -323,7 +376,7 @@ func FuzzMatchReference(f *testing.F) {
 		g := generator{rand.New(rand.NewPCG(seed, 0))} //nolint:gosec // reproducible test data
 		installed, recs := g.installed(), g.records()
 		got := map[string]bool{}
-		for _, f := range malicious(t, installed, recs...) {
+		for _, f := range find(t, installed, recs...) {
 			got[fmt.Sprint(f.Ecosystem, f.Name, f.Version, f.Report)] = true
 		}
 		want := map[string]bool{}
@@ -346,7 +399,7 @@ type generator struct{ *rand.Rand }
 func (g generator) version() string { return fmt.Sprintf("1.%d.0", g.IntN(6)) }
 
 func (g generator) pkg() (inventory.Ecosystem, string) {
-	ecosystems := []inventory.Ecosystem{inventory.NPM, inventory.PyPI}
+	ecosystems := []inventory.Ecosystem{inventory.NPM, inventory.PyPI, inventory.VSCode, openVSX}
 	names := []string{"a", "a-b", "a_b", "A.b", "@s/a"}
 	return ecosystems[g.IntN(len(ecosystems))], names[g.IntN(len(names))]
 }
@@ -355,6 +408,9 @@ func (g generator) installed() []inventory.Package {
 	pkgs := make([]inventory.Package, g.IntN(8))
 	for i := range pkgs {
 		eco, name := g.pkg()
+		if eco == openVSX {
+			eco = inventory.VSCode
+		}
 		pkgs[i] = inventory.Package{Ecosystem: eco, Name: eco.Normalize(name), Version: g.version()}
 	}
 	return pkgs
@@ -384,7 +440,8 @@ func (g generator) records() []*datapb.Record {
 }
 
 func referenceMatch(p inventory.Package, rec *datapb.Record) bool {
-	return string(p.Ecosystem) == rec.GetEcosystem() && p.Name == p.Ecosystem.Normalize(rec.GetName()) && rec.GetWithdrawn() == 0 &&
+	ecosystem, _, _ := strings.Cut(rec.GetEcosystem(), ":")
+	return string(p.Ecosystem) == ecosystem && p.Name == p.Ecosystem.Normalize(rec.GetName()) && rec.GetWithdrawn() == 0 &&
 		slices.ContainsFunc(rec.GetAffected(), func(a *datapb.Affected) bool {
 			return slices.Contains(a.GetVersions(), p.Version) ||
 				slices.ContainsFunc(a.GetRanges(), func(r *datapb.Range) bool { return referenceInRange(p.Version, r) })
@@ -430,7 +487,7 @@ func FuzzVersion(f *testing.F) {
 		if len(installed) > 256 || len(listed) > 256 {
 			return // neither a scan nor the data file gives longer ones
 		}
-		for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI} {
+		for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI, inventory.VSCode} {
 			v := newVersion(eco, installed)
 			if listedBy(eco, versions("a", listed)).answer(v) != affected && installed == listed {
 				t.Errorf("%s: %q isn't found in a list of it", eco, installed)
@@ -536,7 +593,7 @@ func TestManyVersions(t *testing.T) {
 			dir := dataDir(t, datatest.File(t, 1, recs...))
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			if got, err := Malicious(ctx, dir, installed); err != nil || len(got) != 2 {
+			if got, err := Find(ctx, dir, installed); err != nil || len(got) != 2 {
 				t.Errorf("%d findings, %v; want 2", len(got), err)
 			}
 		})
@@ -552,7 +609,7 @@ func BenchmarkManyVersions(b *testing.B) {
 			dir := dataDir(b, datatest.File(b, 1, recs...))
 			b.ReportAllocs()
 			for b.Loop() {
-				if got, err := Malicious(b.Context(), dir, installed); err != nil || len(got) != 2 {
+				if got, err := Find(b.Context(), dir, installed); err != nil || len(got) != 2 {
 					b.Fatalf("%d findings, %v; want 2", len(got), err)
 				}
 			}
@@ -582,7 +639,7 @@ func BenchmarkMatch(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if got, err := Malicious(b.Context(), dir, installed); err != nil || len(got) != reported {
+		if got, err := Find(b.Context(), dir, installed); err != nil || len(got) != reported {
 			b.Fatalf("%d findings, %v; want %d", len(got), err, reported)
 		}
 	}

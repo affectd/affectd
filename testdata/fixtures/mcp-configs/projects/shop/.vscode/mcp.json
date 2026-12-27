@@ -1,0 +1,1 @@
+{ "servers": { "vscode-only": { "command": "fake-vscode-server" } }, "mcpServers": { "vscode-only": { "command": "fake-vscode-server" } } }

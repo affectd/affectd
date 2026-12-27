@@ -1,6 +1,6 @@
 # Decision records
 
-Each file records one decision: what we chose, why, and what we rejected. When someone asks why affectd works a certain way, the answer should be here.
+Each file records one decision: what we chose, why, and what we rejected. When someone asks why affectd works a certain way, the answer should be here. Smaller decisions are in the [decision log](log.md), one short entry each.
 
 To propose a change, copy `0000-template.md` to the next number, open a pull request, and link it from an issue. A record is accepted when the maintainers approve the pull request. Accepted records aren't edited later; a new record replaces an old one and says so.
 
@@ -22,6 +22,7 @@ To propose a change, copy `0000-template.md` to the next number, open a pull req
 | [0014](0014-coderabbit-advisory-review.md) | CodeRabbit reviews as an advisor, never a gate | Accepted |
 | [0015](0015-threat-data-format.md) | The threat-data file is a zstd stream of Protocol Buffers records | Accepted |
 | [0016](0016-our-own-npm-lockfile-readers.md) | Our own readers for npm's lockfiles | Proposed |
+| [0017](0017-packages-that-mcp-servers-run.md) | Record the package that an MCP server runs | Proposed |
 | [0018](0018-threat-data-builder.md) | How the threat data is built | Proposed |
 | [0019](0019-matching-without-an-index.md) | Matching reads the data file once, without an index | Proposed |
 | [0020](0020-campaign-pack-format.md) | Campaign packs are YAML files that only describe | Proposed |

@@ -21,18 +21,21 @@ import (
 	"github.com/affectd/affectd/internal/inventory"
 )
 
-// Finding is an installed version of a package that a report says is malicious.
+// Finding is an installed version of a package that a report is about.
 type Finding struct {
+	// Kind tells whether the package is malicious itself, or has a vulnerability
+	// that attackers are using.
+	Kind datapb.Kind
 	// Ecosystem, Name and Version are the installed package's, as in
 	// [inventory.Package], so Version is empty if it isn't known.
 	Ecosystem inventory.Ecosystem
 	Name      string
 	Version   string
-	// Report is the report's ID, such as MAL-2025-1234.
+	// Report is the report's ID, such as MAL-2025-1234 or GHSA-abcd-1234-efgh.
 	Report string
 	// Source is the first source that lists this version, or that can.
 	Source string
-	// VersionUnclear means that only some versions are malicious, and it can't be
+	// VersionUnclear means that only some versions are affected, and it can't be
 	// told whether the installed one is, because its version or theirs isn't known
 	// or can't be read. The user has to check.
 	VersionUnclear bool
@@ -40,25 +43,25 @@ type Finding struct {
 	SourcesDisagree bool
 }
 
-// Malicious returns a finding for each installed package and each report in the
-// data file in dir that says it is malicious, sorted by package and report. A
-// withdrawn report gives none.
+// Find returns a finding for each installed package and each report in the data
+// file in dir that says it is malicious or has an exploited vulnerability, sorted
+// by package and report. A withdrawn report gives none.
 //
 // If it returns an error, there are no findings, and that says nothing about the
 // packages. The error wraps fs.ErrNotExist if there is no data file yet, and
 // [data.ErrInvalid] if it is damaged.
-func Malicious(ctx context.Context, dir string, installed []inventory.Package) ([]Finding, error) {
+func Find(ctx context.Context, dir string, installed []inventory.Package) ([]Finding, error) {
 	byName := installedVersions{}
 	for _, p := range installed {
 		byName.add(p)
 	}
 	reports := map[reportKey]*packageReport{}
 	_, err := data.ReadWanted(ctx, dir, byName.wanted, func(r *datapb.Record) error {
-		if r.GetKind() != datapb.Kind_KIND_MALICIOUS || r.GetWithdrawn() != 0 {
+		if r.GetWithdrawn() != 0 {
 			return nil
 		}
-		ecosystem := inventory.Ecosystem(r.GetEcosystem())
-		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId()}
+		ecosystem := inventoryEcosystem(r.GetEcosystem())
+		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId(), r.GetKind()}
 		if reports[key] == nil {
 			reports[key] = &packageReport{}
 		}
@@ -82,6 +85,7 @@ func Malicious(ctx context.Context, dir string, installed []inventory.Package) (
 			strings.Compare(f.Name, g.Name),
 			strings.Compare(f.Version, g.Version),
 			strings.Compare(f.Report, g.Report),
+			cmp.Compare(f.Kind, g.Kind),
 		)
 	})
 	return slices.Compact(findings), nil // a package can be installed in several places
@@ -104,8 +108,18 @@ func (i installedVersions) add(p inventory.Package) {
 
 // wanted reports whether a version of the package is installed.
 func (i installedVersions) wanted(ecosystem, name []byte) bool {
-	e := inventory.Ecosystem(ecosystem)
+	e := inventoryEcosystem(string(ecosystem))
 	return i[e][e.Normalize(string(name))] != nil
+}
+
+// inventoryEcosystem returns the inventory's name for a report's ecosystem. A
+// report tells the two registries of editor extensions apart, and an installed
+// extension doesn't, so a report about either one counts.
+func inventoryEcosystem(reported string) inventory.Ecosystem {
+	if reported == "VSCode:https://open-vsx.org" {
+		return inventory.VSCode
+	}
+	return inventory.Ecosystem(reported)
 }
 
 // reportKey is what the records of one report have in common. A report with too
@@ -113,6 +127,7 @@ func (i installedVersions) wanted(ecosystem, name []byte) bool {
 type reportKey struct {
 	ecosystem inventory.Ecosystem
 	name, id  string
+	kind      datapb.Kind
 }
 
 // packageReport is what the data file says about a package under one ID.
@@ -154,6 +169,7 @@ func (r *packageReport) findings(ctx context.Context, key reportKey, installed [
 		}
 		if worst, by, disagree := r.judge(v.parsed); worst != unaffected {
 			findings = append(findings, Finding{
+				Kind:            key.kind,
 				Ecosystem:       key.ecosystem,
 				Name:            key.name,
 				Version:         v.text,
