@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/affectd/affectd/internal/data"
+	"github.com/affectd/affectd/internal/data/build"
 )
 
 func TestRunUsage(t *testing.T) {
@@ -72,5 +73,26 @@ func TestRunVerify(t *testing.T) {
 	var stderr strings.Builder
 	if err := run(t.Context(), []string{"-verify", "-dir", dir}, &stderr); !errors.Is(err, data.ErrUntrusted) {
 		t.Errorf("error = %v, want ErrUntrusted", err)
+	}
+}
+
+// The workflow opens an issue if there is a file with the losses.
+func TestWrite(t *testing.T) {
+	loss := build.Loss{Group: "npm malicious packages", ID: "MAL-2026-1", Change: build.Gone}
+	for _, losses := range [][]build.Loss{nil, {loss}} {
+		dir := filepath.Join(t.TempDir(), "dist")
+		if err := write(dir, []byte("data"), losses); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(dir, data.FileName)); err != nil || string(got) != "data" {
+			t.Errorf("the data file holds %q, %v", got, err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, lossesFile))
+		if losses == nil && !os.IsNotExist(err) {
+			t.Errorf("without losses there is a file: %q, %v", got, err)
+		}
+		if losses != nil && (err != nil || !strings.Contains(string(got), loss.ID)) {
+			t.Errorf("the losses are %q, %v; want %s in them", got, err, loss.ID)
+		}
 	}
 }

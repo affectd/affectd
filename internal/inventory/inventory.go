@@ -54,6 +54,16 @@ const (
 	Docker Ecosystem = "Docker"
 )
 
+// ReportedEcosystem returns the inventory's name for a report's ecosystem. A
+// report tells the two registries of editor extensions apart, and an installed
+// extension doesn't, so a report about either one counts.
+func ReportedEcosystem(name string) Ecosystem {
+	if name == "VSCode:https://open-vsx.org" {
+		return VSCode
+	}
+	return Ecosystem(name)
+}
+
 // Normalize returns the one spelling of a package's name that the ecosystem's
 // registry treats as equal to name. PyPI ignores case and doesn't tell "-",
 // "_" and "." apart; editors ignore the case of an extension's ID; npm names
