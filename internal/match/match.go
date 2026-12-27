@@ -60,7 +60,7 @@ func Find(ctx context.Context, dir string, installed []inventory.Package) ([]Fin
 		if r.GetWithdrawn() != 0 {
 			return nil
 		}
-		ecosystem := inventoryEcosystem(r.GetEcosystem())
+		ecosystem := inventory.ReportedEcosystem(r.GetEcosystem())
 		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId(), r.GetKind()}
 		if reports[key] == nil {
 			reports[key] = &packageReport{}
@@ -108,18 +108,8 @@ func (i installedVersions) add(p inventory.Package) {
 
 // wanted reports whether a version of the package is installed.
 func (i installedVersions) wanted(ecosystem, name []byte) bool {
-	e := inventoryEcosystem(string(ecosystem))
+	e := inventory.ReportedEcosystem(string(ecosystem))
 	return i[e][e.Normalize(string(name))] != nil
-}
-
-// inventoryEcosystem returns the inventory's name for a report's ecosystem. A
-// report tells the two registries of editor extensions apart, and an installed
-// extension doesn't, so a report about either one counts.
-func inventoryEcosystem(reported string) inventory.Ecosystem {
-	if reported == "VSCode:https://open-vsx.org" {
-		return inventory.VSCode
-	}
-	return inventory.Ecosystem(reported)
 }
 
 // reportKey is what the records of one report have in common. A report with too

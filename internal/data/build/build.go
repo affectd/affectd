@@ -49,14 +49,15 @@ const maxKEVSize = 64 << 20
 type Options struct {
 	// First means that there is no release yet, so nothing is compared.
 	First bool
-	// AllowDrop publishes the file even if many packages are no longer reported.
-	// They are still logged.
+	// AllowDrop publishes the file even if many reports are gone or cover fewer
+	// versions. They are still logged and returned.
 	AllowDrop bool
 }
 
 // File returns a new threat-data file made from the sources, which it downloads
-// into dir together with the latest release.
-func File(ctx context.Context, dir string, opts Options) ([]byte, error) {
+// into dir together with the latest release, and the reports that cover less than
+// they did in that release.
+func File(ctx context.Context, dir string, opts Options) ([]byte, []Loss, error) {
 	b := &builder{
 		client: newClient(),
 		osv:    "https://storage.googleapis.com/osv-vulnerabilities",
@@ -85,37 +86,42 @@ func latest(ctx context.Context, dir string) error {
 	return err
 }
 
-func (b *builder) build(ctx context.Context, dir string, opts Options) ([]byte, error) {
+func (b *builder) build(ctx context.Context, dir string, opts Options) ([]byte, []Loss, error) {
 	previousDir := filepath.Join(dir, "previous")
 	if !opts.First {
 		if err := b.latest(ctx, previousDir); err != nil {
-			return nil, fmt.Errorf("get the latest release: %w", err)
+			return nil, nil, fmt.Errorf("get the latest release: %w", err)
 		}
 	}
 	kevAt := b.now()
 	exploited, err := b.readKEV(ctx, dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	osvAt := b.now()
 	c := newCollector(exploited)
 	for _, e := range ecosystems {
 		if err := b.readOSV(ctx, dir, e, c); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	recs := c.records()
 	generatedAt := b.now()
+	var losses []Loss
 	if !opts.First {
-		if err := compare(ctx, previousDir, generatedAt, recs, opts.AllowDrop); err != nil {
-			return nil, err
+		if losses, err = compare(ctx, previousDir, generatedAt, recs, opts.AllowDrop); err != nil {
+			return nil, nil, err
 		}
 	}
 	slog.Info("built threat data", slog.Int("records", len(recs)), slog.Int("left_out", c.leftOut))
-	return data.Encode(ctx, generatedAt, []*datapb.Source{
+	file, err := data.Encode(ctx, generatedAt, []*datapb.Source{
 		{Name: "osv", RetrievedAt: osvAt.Unix()},
 		{Name: kevSource, RetrievedAt: kevAt.Unix()},
 	}, recs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, losses, nil
 }
 
 // readKEV downloads CISA's Known Exploited Vulnerabilities catalogue and returns

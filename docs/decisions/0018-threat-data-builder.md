@@ -29,13 +29,23 @@ Status: Proposed
 - a download fails, redirects or is damaged;
 - an ecosystem has no malicious packages, or KEV is empty or incomplete;
 - OSV's npm or PyPI file is more than 48 hours old, because publishing it as new would hide that from devices;
-- more than 1% of an ecosystem's malicious reports, or of its exploited vulnerabilities, and more than 10, name packages that were reported in the latest release and no longer are. Each lost report is logged;
+- more than 10 of an ecosystem's malicious packages, or of its reports of exploited vulnerabilities, are lost, which means that less of them is reported than in the latest release;
 - the new file isn't later than the latest release;
 - the finished file doesn't pass a device's own checks.
 
 The builder gets the latest release with the code devices use, signature check included. A maintainer starts the first release by hand with `first`, and one after a large drop that they have checked with `allow-drop`.
 
-**Workflow.** Building, signing and publishing are three jobs, so the code that reads the reports can't sign. Before publishing, the signed file is checked with the device's code, because a latest release that doesn't verify would stop every later build.
+**Lost reports.** A report is lost when one of its packages is no longer reported, or no longer for all the versions that it was. Another report may cover them instead.
+
+- Versions and ranges are compared as they are written. A range that is written in another way counts as lost, unless every version is now reported.
+- Malicious packages are counted one by one, not by report. Otherwise someone could first move thousands of packages into one new report, which loses nothing, and then withdraw that. All 238,742 real reports name one package. An advisory for a vulnerability counts once, because it can cover dozens.
+- Each lost report is logged. After publishing, the workflow opens an issue that lists them, with those that are gone without being withdrawn first. It names them only by ID and says how many packages each is about. The release notes hold the same list, in case the issue can't be opened.
+- A build that stops opens no issue. Its log has the list, and `data-watch` opens an issue in this repository once the data is more than 6 hours old.
+- The limit stops a broken source and removals in bulk. It can't stop someone who hides one package, and that is what the issue is for.
+
+The limit and the issue follow from what OpenSSF really does. In the 30 days before 27 December 2026 it edited 1,817 published reports, and only 2 of those edits removed versions. It withdrew 3 reports and deleted none, and its rules say that it never does. It has withdrawn more than 10 at once three times, all in 2026: 157, 104 and 16.
+
+**Workflow.** Building, signing, publishing and opening an issue are separate jobs, so the code that reads the reports can't sign. Before publishing, the signed file is checked with the device's code, because a latest release that doesn't verify would stop every later build.
 
 ## Consequences
 
@@ -43,7 +53,9 @@ The builder gets the latest release with the code devices use, signature check i
 - A builder fix takes two pull requests: one here, and one in `affectd/data` to move to the new commit.
 - Devices can meet several records with the same ID and package. Matching must check them all.
 - If the latest release can't be downloaded or verified, no new one is published until someone looks.
-- Someone who controls OSV can still add false reports, and can remove up to 1% an hour. The log shows what is lost.
+- Someone who controls OSV can still add false reports, and can hide up to 10 packages an hour in each group, or 10 vulnerability reports with all their packages. Those are published before anyone looks at the issue.
+- A maintainer has to look at about five issues a month for OpenSSF's reports, and to allow a large withdrawal by hand. Until then devices keep the file they have, without new reports.
+- How often GitHub's and PyPA's reports change isn't measured. A changed range there counts as lost, so they can add issues that turn out to be harmless.
 
 ## Alternatives considered
 
@@ -51,3 +63,7 @@ The builder gets the latest release with the code devices use, signature check i
 - The workflow checking out this repository at a commit: no `go.mod`, but no `go.sum` to verify what runs.
 - OSV's file for all ecosystems: one download, but 3.5 GB every hour for ecosystems that affectd doesn't scan yet.
 - Cloning `ossf/malicious-packages`: a few minutes fresher, but about 400 MB and a second format path, as OSV is needed for the vulnerabilities anyway.
+- A limit of 1% of a group's reports, as this record first had it: about 2,260 npm reports in one build, so half of them within three days.
+- Comparing the versions that ranges cover with the rules that matching uses: exact, but much more code, and none of the 1,817 edits needed it.
+- Stopping the build for any lost report: a normal correction would hold back every new report until someone looks.
+- Keeping what the latest release covered when a report is narrowed: users would still be told that versions are malicious after the source corrected it.

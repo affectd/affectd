@@ -174,7 +174,7 @@ func checkError(t *testing.T, err error, want string) {
 func TestBuild(t *testing.T) {
 	u := newUpstream()
 	b := u.serve(t)
-	file, err := b.build(t.Context(), t.TempDir(), Options{First: true})
+	file, _, err := b.build(t.Context(), t.TempDir(), Options{First: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestBuild(t *testing.T) {
 		`{"id":"MAL-2026-1","kind":"KIND_MALICIOUS","ecosystem":"npm","name":"evil","summary":"Malicious code","published":"1797724800","affected":[{"source":"openssf","versions":["1.0.0"]}]}`,
 	)
 
-	again, err := b.build(t.Context(), t.TempDir(), Options{First: true})
+	again, _, err := b.build(t.Context(), t.TempDir(), Options{First: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestBuildReports(t *testing.T) {
 			for name, content := range tt.pypi {
 				u.pypi[name] = content
 			}
-			file, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true})
+			file, _, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -414,7 +414,7 @@ func TestBuildRefuses(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			u := newUpstream()
 			tt.change(u)
-			file, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true})
+			file, _, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true})
 			checkError(t, err, tt.want)
 			if file != nil {
 				t.Error("a file was returned with the error")
@@ -436,7 +436,7 @@ func TestBuildLargeReports(t *testing.T) {
 	u.npm["MAL-1.json"] = `{"id":"MAL-1","affected":[{"package":{"ecosystem":"npm","name":"big"},"versions":[` + versions(10_000) + "," + versions(20_000) + `]}]}`
 	u.pypi["PYSEC-1.json"] = `{"id":"PYSEC-1","aliases":["CVE-2026-1000"],"affected":[{"package":{"ecosystem":"PyPI","name":"big"},"versions":[` + versions(10_000) + `]}]}`
 	u.pypi["GHSA-a.json"] = `{"id":"GHSA-a","aliases":["CVE-2026-1000"],"affected":[{"package":{"ecosystem":"PyPI","name":"big"},"versions":[` + versions(20_000) + `]}]}`
-	file, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true})
+	file, _, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -462,6 +462,18 @@ func TestBuildComparesWithLatest(t *testing.T) {
 		recs := []*datapb.Record{datatest.Record("PyPI", "evil-py"), datatest.Record("VSCode:https://open-vsx.org", "evilpub.evil")}
 		for i := first; i <= last; i++ {
 			recs = append(recs, datatest.Record("npm", fmt.Sprintf("evil-%d", i)))
+		}
+		for _, r := range recs {
+			r.Affected[0].Ranges = nil // only version 1.0.0, as in newUpstream
+		}
+		return recs
+	}
+	// narrowed returns npm records of the same packages with more versions than
+	// the new file has.
+	narrowed := func(first, last int) []*datapb.Record {
+		recs := npm(first, last)
+		for _, r := range recs[2:] {
+			r.Affected[0].Versions = append(r.Affected[0].Versions, "2.0.0")
 		}
 		return recs
 	}
@@ -489,12 +501,17 @@ func TestBuildComparesWithLatest(t *testing.T) {
 		{name: "more reports", at: hourAgo, prev: npm(1, 5)},
 		{name: "a package that was already withdrawn", at: hourAgo, prev: append(npm(1, 5), withdrawn)},
 		{name: "10 lost from a small group", at: hourAgo, prev: npm(1991, 2010)},
-		{name: "11 lost from a small group", at: hourAgo, prev: npm(1991, 2011), want: "11 of 21 reports of npm malicious packages are gone"},
-		{name: "1% lost", at: hourAgo, prev: npm(21, 2020)},
-		{name: "over 1% lost, hidden in the total by new reports", at: hourAgo, prev: npm(22, 2021), want: "21 of 2000 reports of npm malicious packages are gone"},
+		{name: "11 lost from a small group", at: hourAgo, prev: npm(1991, 2011), want: "11 of 21 npm malicious packages are gone"},
+		{name: "10 lost from a large group", at: hourAgo, prev: npm(11, 2010)},
+		{name: "1% lost", at: hourAgo, prev: npm(21, 2020), want: "20 of 2000 npm malicious packages are gone"},
+		{name: "10 that cover fewer versions", at: hourAgo, prev: narrowed(1, 10)},
+		{name: "11 that cover fewer versions", at: hourAgo, prev: narrowed(1, 11), want: "11 of 11 npm malicious packages are gone or cover fewer versions"},
+		{name: "some gone and some that cover fewer versions", at: hourAgo, prev: append(narrowed(1, 6), npm(2001, 2005)...), want: "11 of 11 npm malicious packages"},
+		{name: "fewer versions, but allowed", at: hourAgo, prev: narrowed(1, 11), opts: Options{AllowDrop: true}},
+		{name: "over 1% lost, hidden in the total by new reports", at: hourAgo, prev: npm(22, 2021), want: "21 of 2000 npm malicious packages are gone"},
 		{name: "a drop that was allowed", at: hourAgo, prev: npm(22, 2021), opts: Options{AllowDrop: true}},
 		{name: "one advisory that covers many packages", at: hourAgo, prev: append(npm(1, 5), exploited(1, 40)...)},
-		{name: "exploited vulnerabilities lost while malicious reports grow", at: hourAgo, prev: append(npm(1, 5), exploited(11, 1)...), want: "11 of 11 reports of npm exploited vulnerabilities are gone"},
+		{name: "exploited vulnerabilities lost while malicious reports grow", at: hourAgo, prev: append(npm(1, 5), exploited(11, 1)...), want: "11 of 11 npm exploited vulnerabilities are gone"},
 		{name: "as new as the latest release", at: testNow, prev: npm(1, 5), want: "isn't later"},
 		{name: "as new as the latest release, with a drop allowed", at: testNow, prev: npm(1, 5), opts: Options{AllowDrop: true}, want: "isn't later"},
 		{name: "no release", want: "get the latest release"},
@@ -511,7 +528,7 @@ func TestBuildComparesWithLatest(t *testing.T) {
 			if tt.prev != nil {
 				u.previous = datatest.File(t, tt.at.Unix(), tt.prev...)
 			}
-			_, err := u.serve(t).build(t.Context(), t.TempDir(), tt.opts)
+			_, _, err := u.serve(t).build(t.Context(), t.TempDir(), tt.opts)
 			checkError(t, err, tt.want)
 		})
 	}
@@ -531,7 +548,7 @@ func TestBuildLogsNoReportText(t *testing.T) {
 	u.npm["MAL-4.json"] = malicious("MAL-4", "npm", strings.Repeat(text, 100))
 	u.npm["MAL-5.json"] = `{"id":"MAL-5","affected":[{"package":{"ecosystem":"npm","name":"` + text + `"},"ranges":[{"type":"` + text + `","events":[{"introduced":"` + text + `"}]}]}]}`
 	u.npm["MAL-"+text+"\n.json"] = "{}"
-	if _, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true}); err != nil {
+	if _, _, err := u.serve(t).build(t.Context(), t.TempDir(), Options{First: true}); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 5; i++ {
@@ -547,7 +564,7 @@ func TestBuildLogsNoReportText(t *testing.T) {
 func TestBuildCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := newUpstream().serve(t).build(ctx, t.TempDir(), Options{First: true}); err == nil {
+	if _, _, err := newUpstream().serve(t).build(ctx, t.TempDir(), Options{First: true}); err == nil {
 		t.Error("a cancelled build succeeded")
 	}
 }

@@ -36,7 +36,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 	dir := flags.String("dir", "", "folder that holds the data file (required)")
 	verify := flags.Bool("verify", false, "check the signed file in the folder as a device does, instead of building one")
 	first := flags.Bool("first", false, "there is no release yet, so don't compare with the latest one")
-	allowDrop := flags.Bool("allow-drop", false, "publish even if many packages are no longer reported, after checking by hand")
+	allowDrop := flags.Bool("allow-drop", false, "publish even if many reports are gone or cover fewer versions, after checking by hand")
 	if err := flags.Parse(args); err != nil {
 		return errUsage
 	}
@@ -52,12 +52,25 @@ func run(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(temp) //nolint:errcheck // a leftover temporary folder does no harm
-	file, err := build.File(ctx, temp, build.Options{First: *first, AllowDrop: *allowDrop})
+	file, losses, err := build.File(ctx, temp, build.Options{First: *first, AllowDrop: *allowDrop})
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(*dir, 0o750); err != nil {
+	return write(*dir, file, losses)
+}
+
+// lossesFile is the text of the issue that the workflow opens. There is none if
+// no report covers less than before.
+const lossesFile = "lost-reports.md"
+
+func write(dir string, file []byte, losses []build.Loss) error {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(*dir, data.FileName), file, 0o600)
+	if len(losses) > 0 {
+		if err := os.WriteFile(filepath.Join(dir, lossesFile), []byte(build.LossReport(losses)), 0o600); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, data.FileName), file, 0o600)
 }

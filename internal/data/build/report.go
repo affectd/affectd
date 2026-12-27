@@ -154,7 +154,7 @@ func (c *collector) addMalicious(r *datapb.Record) {
 
 func (c *collector) addExploited(cve string, r *datapb.Record) {
 	r.Exploited = []*datapb.Exploitation{{Source: kevSource, ReportedAt: c.kev[cve].Unix()}}
-	name := inventory.Ecosystem(r.GetEcosystem()).Normalize(r.GetName())
+	name := inventory.ReportedEcosystem(r.GetEcosystem()).Normalize(r.GetName())
 	v := vulnerability{cve: cve, ecosystem: r.GetEcosystem(), name: name}
 	if fitted := c.fit(r); len(fitted) > 0 {
 		c.exploited[v] = append(c.exploited[v], fitted...)

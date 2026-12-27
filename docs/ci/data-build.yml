@@ -7,8 +7,9 @@
 # The repository's go.mod pins the builder to a commit of affectd/affectd:
 #   go get -tool github.com/affectd/affectd/cmd/build-data@<commit>
 #
-# Three jobs, so that the code that reads attacker-written reports never runs
-# where it could sign a file.
+# Separate jobs, so that the code that reads attacker-written reports never runs
+# where it could sign a file. The last one opens an issue if reports are gone or
+# cover fewer versions than in the release before.
 name: build
 on:
   schedule:
@@ -20,7 +21,7 @@ on:
         type: boolean
         default: false
       allow-drop:
-        description: Publish even if many packages are no longer reported. Check the log of the refused build first.
+        description: Publish even if many reports are gone or cover fewer versions. Check the log of the refused build first.
         type: boolean
         default: false
 permissions: {}
@@ -136,5 +137,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="data-$(date -u +%Y%m%d%H%M)"
+          echo "Hourly threat data build." > notes.md
+          # Kept here too, in case the issue can't be opened: the next build compares with this release.
+          if [ -f dist/lost-reports.md ]; then cat dist/lost-reports.md >> notes.md; fi
           gh release create "$tag" dist/affectd-data-v1.pb.zst dist/affectd-data-v1.pb.zst.sigstore.json dist/NOTICE \
-            --repo "$GITHUB_REPOSITORY" --title "$tag" --notes "Hourly threat data build." --latest
+            --repo "$GITHUB_REPOSITORY" --title "$tag" --notes-file notes.md --latest
+
+  report-losses:
+    name: Open an issue for lost reports
+    needs: publish # so that each loss is reported once
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # open the issue
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443 github.com:443 *.actions.githubusercontent.com:443 *.blob.core.windows.net:443
+      - name: Get the list of lost reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed
+          path: dist
+      - name: Open an issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f dist/lost-reports.md ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Check the lost threat-data reports of $(date -u +'%Y-%m-%d %H:%M')" --body-file dist/lost-reports.md
+          fi
