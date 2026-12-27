@@ -17,7 +17,7 @@ Check, most important first. Problems run in both directions, too much and too l
 4. **Idiom and clarity.** Does it follow Effective Go and Google's Go Style Guide: consumer-side interfaces, useful zero values, package names that describe what they provide, no repeated package names in identifiers, line-of-sight error handling, doc comments on exported identifiers? Would a new contributor understand each function without the author's explanation?
 5. **Performance and scale.** Look for work that grows badly: nested loops over inventory or threat data, whole files read into memory, allocations or regular expressions compiled inside hot loops, unbounded goroutines, missing context cancellation. For changes to matching, inventory or data loading, check that a benchmark exists and the `benchstat` result is within the budgets in `.claude/rules/matching.md`.
 6. **Tests.** Do the tests check actual values, cover the failure paths and edge cases, and stay deterministic? Does every new parser have a fuzz test? Would the tests catch a plausible bug in this change, such as an off-by-one or a missed ecosystem?
-7. **Scope.** Does the change do exactly what the feature asked, with no unrelated refactoring or extras?
+7. **Scope.** Does the change do exactly what the feature asked, with no unrelated refactoring or extras? If it makes a decision that `docs/decisions/log.md` says to record, is it recorded with its reason?
 
 Report in this format:
 
