@@ -120,6 +120,12 @@ var (
 		{Name: "files", Command: "npx…", Source: ".claude.json"},
 		{Name: "files", Command: "npx…", Source: ".claude.json", Project: "/home/dev/shop"},
 		{Name: "\xff\x00", URL: "https://mcp.example.com:8443", Source: ".cursor/mcp.json"},
+		// One server is listed for each package that it names, with its version
+		// if that is known, and it can run one that isn't known at all.
+		{Name: "tools", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM}, Source: ".mcp.json"},
+		{Name: "tools", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "a"}, Source: ".mcp.json"},
+		{Name: "tools", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "a", Version: "1.10"}, Source: ".mcp.json"},
+		{Name: "tools", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "b", Version: "1.10"}, Source: ".mcp.json"},
 	}
 	testFindings = []Finding{
 		{
@@ -236,7 +242,9 @@ func TestStoreVersion1(t *testing.T) {
 			{Ecosystem: inventory.NPM, Name: "left-pad", Version: "1.3.0", Locations: []string{"api/package-lock.json", "shop/package-lock.json"}},
 		},
 		[]inventory.MCPServer{
-			{Name: "files", Command: "npx", Source: ".claude.json", Project: "/home/fake-user/shop"},
+			{Name: "files", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "fake-files-server", Version: "1.2.0"}, Source: ".claude.json", Project: "/home/fake-user/shop"},
+			{Name: "files", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "fake-plugin"}, Source: ".claude.json", Project: "/home/fake-user/shop"},
+			{Name: "notes", Command: "uvx", Package: inventory.MCPPackage{Ecosystem: inventory.PyPI}, Source: ".cursor/mcp.json"},
 			{Name: "tickets", URL: "https://mcp.example.com", Source: ".cursor/mcp.json"},
 		},
 		[]Finding{
@@ -329,7 +337,7 @@ func TestStoreRoundTripUnclear(t *testing.T) {
 		},
 		[]inventory.MCPServer{
 			{Name: "files", Command: "${BIN}", Source: "app/.mcp.json"},
-			{Name: "files", Command: "npx", Source: "app/.mcp.json"},
+			{Name: "files", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM}, Source: "app/.mcp.json"},
 		}, nil)
 }
 
@@ -707,7 +715,10 @@ func FuzzStoreRoundTrip(f *testing.F) {
 			{Ecosystem: inventory.Ecosystem(a), Name: b, Version: c, Locations: []string{pathA}},
 			{Ecosystem: inventory.Ecosystem(b), Name: c, Version: a, Locations: []string{pathA, pathB}},
 		}
-		servers := []inventory.MCPServer{{Name: a, Command: b, URL: c, Source: a, Project: b}}
+		servers := []inventory.MCPServer{{
+			Name: a, Command: b, URL: c, Source: a, Project: b,
+			Package: inventory.MCPPackage{Ecosystem: inventory.Ecosystem(b), Name: c, Version: a},
+		}}
 		findings := []Finding{{
 			Ecosystem: inventory.Ecosystem(a), Name: b, Version: c,
 			Report: a, Kind: Kind(b), Source: c, SourcesDisagree: true, Withdrawn: -1,

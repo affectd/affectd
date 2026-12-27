@@ -83,12 +83,15 @@ CREATE TABLE package (
 	locations TEXT NOT NULL
 ) STRICT;
 CREATE TABLE mcp_server (
-	id      INTEGER PRIMARY KEY,
-	name    TEXT NOT NULL,
-	command TEXT NOT NULL,
-	url     TEXT NOT NULL,
-	source  TEXT NOT NULL,
-	project TEXT NOT NULL
+	id                INTEGER PRIMARY KEY,
+	name              TEXT NOT NULL,
+	command           TEXT NOT NULL,
+	package_ecosystem TEXT NOT NULL,
+	package_name      TEXT NOT NULL,
+	package_version   TEXT NOT NULL,
+	url               TEXT NOT NULL,
+	source            TEXT NOT NULL,
+	project           TEXT NOT NULL
 ) STRICT;
 CREATE TABLE finding (
 	id               INTEGER PRIMARY KEY,
@@ -343,12 +346,12 @@ func (s *Store) ReplaceInventory(ctx context.Context, root string, finished int6
 				return err
 			}
 		}
-		insert, err = tx.PrepareContext(ctx, "INSERT INTO mcp_server (name, command, url, source, project) VALUES (?, ?, ?, ?, ?)")
+		insert, err = tx.PrepareContext(ctx, "INSERT INTO mcp_server (name, command, package_ecosystem, package_name, package_version, url, source, project) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
 		if err != nil {
 			return err
 		}
 		for _, m := range result.MCPServers {
-			if _, err := insert.ExecContext(ctx, m.Name, m.Command, m.URL, m.Source, m.Project); err != nil {
+			if _, err := insert.ExecContext(ctx, m.Name, m.Command, string(m.Package.Ecosystem), m.Package.Name, m.Package.Version, m.URL, m.Source, m.Project); err != nil {
 				return err
 			}
 		}
@@ -401,12 +404,14 @@ func readPackages(ctx context.Context, q querier) ([]inventory.Package, error) {
 }
 
 // MCPServers returns the MCP servers of the last scan, in the order they were
-// stored.
+// stored. Several can have the same name and source, as a server is listed once
+// for each package that it names. One whose package has an ecosystem but no name
+// runs a package that isn't known, so it must never be shown as safe.
 func (s *Store) MCPServers(ctx context.Context) ([]inventory.MCPServer, error) {
 	var servers []inventory.MCPServer
-	err := readRows(ctx, s.db, "SELECT name, command, url, source, project FROM mcp_server ORDER BY id", func(rows *sql.Rows) error {
+	err := readRows(ctx, s.db, "SELECT name, command, package_ecosystem, package_name, package_version, url, source, project FROM mcp_server ORDER BY id", func(rows *sql.Rows) error {
 		var m inventory.MCPServer
-		if err := rows.Scan(&m.Name, &m.Command, &m.URL, &m.Source, &m.Project); err != nil {
+		if err := rows.Scan(&m.Name, &m.Command, &m.Package.Ecosystem, &m.Package.Name, &m.Package.Version, &m.URL, &m.Source, &m.Project); err != nil {
 			return err
 		}
 		servers = append(servers, m)
