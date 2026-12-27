@@ -24,3 +24,4 @@ To propose a change, copy `0000-template.md` to the next number, open a pull req
 | [0016](0016-our-own-npm-lockfile-readers.md) | Our own readers for npm's lockfiles | Proposed |
 | [0017](0017-packages-that-mcp-servers-run.md) | Record the package that an MCP server runs | Proposed |
 | [0018](0018-threat-data-builder.md) | How the threat data is built | Proposed |
+| [0020](0020-campaign-pack-format.md) | Campaign packs are YAML files that only describe | Proposed |
