@@ -15,3 +15,4 @@
 - [ ] No existing test was deleted, skipped or weakened
 - [ ] Every commit is signed off (`git commit -s`)
 - [ ] Any new dependency is justified above
+- [ ] Decisions are recorded in `docs/decisions/`, with the reason
