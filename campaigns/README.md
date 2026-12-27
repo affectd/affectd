@@ -100,7 +100,7 @@ The steps are always shown in this order, whatever order the file has them in: `
 
 `clean_up` and `verify` are always needed, and `remove_persistence` if a trace has `persistence`. Each step is one line of plain text, without links.
 
-affectd never runs a step, but users will do what it says, and no check can tell good advice from bad. Reviewers have to read each step, and make sure that nothing about tokens comes before `revoke_credentials`.
+affectd never runs a step, but users will do what it says, and no check can tell good advice from bad. Reviewers have to read each step, and make sure that no step before `revoke_credentials` revokes or changes a token.
 
 ## YAML
 
