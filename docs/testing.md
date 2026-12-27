@@ -80,7 +80,7 @@ The real trust root and live data are covered outside these tests. `data-watch.y
 ### Later milestones
 
 - `affectd watch`: newer data served while the binary is running produces an alert for a package installed before it. This is the headline flow, and it gets an end-to-end test once the service exists.
-- macOS app: Swift Testing unit tests run in the existing `swift` CI job from the app's first commit. A contract test then runs the app's generated client against the real service over its socket.
+- macOS app: Swift Testing unit tests run in a CI job that the app's first commit adds, on `macos-latest`, to `ci.yml` and to the jobs that `ci-ok` needs. A contract test then runs the app's generated client against the real service over its socket.
 - Local API compatibility: from the first release, CI runs `buf breaking` against the base branch, so a non-additive change to `proto/` fails. Apps and the service may come from different releases.
 - Add `internal/respond` to `CRITICAL` for mutation testing when it's built, because it carries out the response order that protects against dead-man switches.
 

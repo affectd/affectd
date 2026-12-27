@@ -17,7 +17,7 @@ jobs:
     permissions:
       contents: read # read the repository
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
@@ -26,12 +26,15 @@ jobs:
           # The LicenseRef is the Go project's patent grant, which every
           # golang.org/x module carries alongside BSD-3-Clause.
           allow-licenses: Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, LicenseRef-scancode-google-patent-license-golang
-          # gremlins is a development tool that is never linked into affectd.
-          # Its code is Apache-2.0; CC BY-SA 4.0 covers only its documentation.
-          # go-digest is linked through OSV-SCALIBR. Every one of its Go files
-          # is Apache-2.0; CC BY-SA 4.0 covers only its README and
-          # CONTRIBUTING, which are not part of the binary.
-          allow-dependencies-licenses: pkg:golang/github.com/go-gremlins/gremlins, pkg:golang/github.com/opencontainers/go-digest
+          # The code of each package below is Apache-2.0; the second license
+          # covers none of it:
+          # - gremlins is a development tool that is never linked into
+          #   affectd. CC BY-SA 4.0 covers only its documentation.
+          # - go-digest is linked through OSV-SCALIBR and sigstore-go. CC BY-SA
+          #   4.0 covers only its README and CONTRIBUTING files.
+          # - relic is used only by tests, through Sigstore's test CA. The
+          #   "DCO-1.1" match is its contributor agreement, not a license.
+          allow-dependencies-licenses: pkg:golang/github.com/go-gremlins/gremlins, pkg:golang/github.com/opencontainers/go-digest, pkg:golang/github.com/sassoftware/relic/v8
 
   zizmor:
     name: Workflow security (zizmor)
@@ -39,13 +42,13 @@ jobs:
     permissions:
       contents: read # read the repository
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           persona: auditor # the strictest audits; docs/ci.md requires zero findings
           advanced-security: false

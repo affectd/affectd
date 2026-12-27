@@ -39,6 +39,7 @@ Other targets you'll use:
 | `go test ./internal/<pkg>/...` | Tests for one package while you work |
 | `make fuzz` | Every fuzz target for 30 seconds each |
 | `make bench` and `make bench-compare` | Benchmarks compared with a saved baseline |
+| `make proto` | Lints the schemas in `proto/` and regenerates their Go code; commit the result with the schema change |
 
 ## Making a change
 
