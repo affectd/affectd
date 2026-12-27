@@ -153,3 +153,53 @@ func TestSearchUnreadable(t *testing.T) {
 		}
 	}
 }
+
+// The walk finds the project behind a link, but not in a folder of packages.
+func TestSearchLinkedProject(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{
+		".c/node_modules/site/.fake/a.json": text,
+		"real/.fake/a.json":                 text,
+		".c/node_modules/tool.js":           "",
+	})
+	for name, target := range map[string]string{
+		"site": ".c/node_modules/site", "all": ".c/node_modules", "ok": "real", "tool.js": ".c/node_modules/tool.js", "gone": ".c/node_modules/gone", "out": t.TempDir(),
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found, failed := search(t, dir, campaign.Linux, pack(campaign.Trace{In: campaign.Project, Path: ".fake/a.json", Contains: []string{text}}))
+	if !slices.Equal(found, []string{"real/.fake/a.json"}) || !slices.Equal(failed, []string{"all", "site"}) {
+		t.Errorf("found %q and errors for %q", found, failed)
+	}
+}
+
+// Links can spell one folder in many ways. It is looked in once for each rule, but
+// folders that differ in more than their names are never taken for one.
+func TestSearchLinkSpellings(t *testing.T) {
+	dir := t.TempDir()
+	fakemachine.WriteFiles(t, dir, map[string]string{"abc/x/worm.js": text, "other/y": ""})
+	_, err := os.Stat(filepath.Join(dir, "ABC"))
+	sameFolder := err == nil // as on most Macs
+	if !sameFolder {
+		fakemachine.WriteFiles(t, dir, map[string]string{"ABC/z/worm.js": text})
+	}
+	for name, target := range map[string]string{".a1": "abc", ".a2": "ABC"} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := openRoot(t, dir)
+	s := New([]*campaign.Pack{pack(campaign.Trace{In: campaign.Home, Path: ".a*/*/worm.js", Contains: []string{text}})}, campaign.MacOS)
+	if err := s.LookIn(t.Context(), campaign.Home, root); err != nil {
+		t.Fatal(err)
+	}
+	want := 2
+	if sameFolder {
+		want = 1
+	}
+	if len(s.found) != want {
+		t.Errorf("found %d files, want %d", len(s.found), want)
+	}
+}

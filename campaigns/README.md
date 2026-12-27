@@ -80,7 +80,7 @@ In a path:
 
 - `*` stands for any text within one name, also none, and also in names that start with a dot. No other character is special. A path with `*` needs `sha256` or `contains`, and can start with `*/` only in `node_modules`, `site-packages` and `extensions`.
 - Upper and lower case are the same on macOS and Windows, and different on Linux.
-- A link that leads out of the place, has an absolute target or leads to another link isn't followed. affectd reports that it couldn't check it. For `project` and the other places that can be anywhere, this is about the folder that is scanned: a link above the place, such as a project folder on another disk, isn't reported, and that disk needs a scan of its own.
+- A link that leads out of the place, has an absolute target or leads to another link isn't followed. affectd reports that it couldn't check it. For `project` and the other places that can be anywhere, this is about the folder that is scanned: a link above the place, such as a project folder on another disk, isn't reported, and that disk needs a scan of its own. A link to a folder in `node_modules`, `site-packages` or `dist-packages` is reported, because projects aren't looked for there.
 - A trace with only a path is found by its name, even if it is a link that isn't followed.
 - Names that mean something else on Windows, such as `a:b`, `nul` or one that ends with a dot, aren't allowed on any system.
 

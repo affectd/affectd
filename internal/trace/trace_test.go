@@ -193,7 +193,7 @@ func TestSearchTooLarge(t *testing.T) {
 	}
 }
 
-// What is over the budget is reported, and smaller files are still checked.
+// What is over the budget is reported, and the smallest files are checked first.
 func TestSearchBudget(t *testing.T) {
 	dir := t.TempDir()
 	fakemachine.WriteFiles(t, dir, map[string]string{"d.js": "worm"})
@@ -202,7 +202,7 @@ func TestSearchBudget(t *testing.T) {
 	}
 	root := openRoot(t, dir)
 	s := New([]*campaign.Pack{pack(campaign.Trace{In: campaign.Home, Path: "*.js", SHA256: []string{hash("worm")}})}, campaign.Linux)
-	s.budget = 1500
+	s.budget = 1000 // enough for d.js, or for one of the others
 	if err := s.LookIn(t.Context(), campaign.Home, root); err != nil {
 		t.Fatal(err)
 	}
@@ -213,8 +213,8 @@ func TestSearchBudget(t *testing.T) {
 	if len(res.Findings) != 1 || res.Findings[0].Path != "d.js" {
 		t.Errorf("findings: %+v, want d.js", res.Findings)
 	}
-	if len(res.Errors) != 2 || res.Errors[0].Path != "b.js" || res.Errors[1].Path != "c.js" || !errors.Is(res.Errors[0], errBudget) {
-		t.Errorf("errors: %v, want b.js and c.js", res.Errors)
+	if len(res.Errors) != 3 || res.Errors[0].Path != "a.js" || !errors.Is(res.Errors[0], errBudget) {
+		t.Errorf("errors: %v, want a.js, b.js and c.js", res.Errors)
 	}
 }
 
@@ -275,7 +275,7 @@ func TestSearchCancelled(t *testing.T) {
 
 // A text is found wherever it is, also across the parts that are read at a time.
 func TestReadFindsTextAnywhere(t *testing.T) {
-	texts := [][]byte{[]byte(text), []byte("another text"), []byte("missing")}
+	texts := []string{text, "another text", "missing"}
 	for _, at := range []int{0, 1, chunk - 1, chunk, chunk + 5, 2*chunk - 3, 2 * chunk, 3*chunk + 100} {
 		in := strings.Repeat("x", at) + text + strings.Repeat("y", chunk-7) + "another text"
 		c, n, err := readContent(strings.NewReader(in), texts)

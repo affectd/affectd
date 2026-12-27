@@ -42,7 +42,7 @@ func (c *content) has(t *campaign.Trace) bool {
 }
 
 // read reads f, which isn't a link, and looks for texts in it.
-func (s *Search) read(ctx context.Context, f file, texts [][]byte) (*content, error) {
+func (s *Search) read(ctx context.Context, f file, texts []string) (*content, error) {
 	limit := min(maxSize, s.budget)
 	r, err := f.root.Open(ctx, f.path, limit)
 	if errors.Is(err, safeio.ErrTooLarge) && limit < maxSize {
@@ -58,11 +58,11 @@ func (s *Search) read(ctx context.Context, f file, texts [][]byte) (*content, er
 }
 
 // readContent reads r to its end, and returns how many bytes that were.
-func readContent(r io.Reader, texts [][]byte) (*content, int64, error) {
+func readContent(r io.Reader, texts []string) (*content, int64, error) {
 	missing := make(map[string]bool, len(texts))
 	keep := 0 // the end of a chunk that can be the start of a text
 	for _, t := range texts {
-		missing[string(t)] = true
+		missing[t] = true
 		keep = max(keep, len(t)-1)
 	}
 	h := sha256.New()
@@ -74,8 +74,8 @@ func readContent(r io.Reader, texts [][]byte) (*content, int64, error) {
 		h.Write(buf[kept : kept+n])
 		data := buf[:kept+n]
 		for _, t := range texts {
-			if missing[string(t)] && bytes.Contains(data, t) {
-				delete(missing, string(t))
+			if missing[t] && bytes.Contains(data, []byte(t)) {
+				delete(missing, t)
 			}
 		}
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
