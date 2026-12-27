@@ -22,18 +22,21 @@ import (
 	"github.com/affectd/affectd/internal/inventory"
 )
 
-// Finding is an installed version of a package that a report says is malicious.
+// Finding is an installed version of a package that a report is about.
 type Finding struct {
+	// Kind tells whether the package is malicious itself, or has a vulnerability
+	// that attackers are using.
+	Kind datapb.Kind
 	// Ecosystem, Name and Version are the installed package's, as in
 	// [inventory.Package], so Version is empty if it isn't known.
 	Ecosystem inventory.Ecosystem
 	Name      string
 	Version   string
-	// Report is the report's ID, such as MAL-2025-1234.
+	// Report is the report's ID, such as MAL-2025-1234 or GHSA-abcd-1234-efgh.
 	Report string
 	// Source is the first source that lists this version, or that can.
 	Source string
-	// VersionUnclear means that only some versions are malicious, and it can't be
+	// VersionUnclear means that only some versions are affected, and it can't be
 	// told whether the installed one is, because its version or theirs isn't known
 	// or can't be read. The user has to check.
 	VersionUnclear bool
@@ -41,21 +44,21 @@ type Finding struct {
 	SourcesDisagree bool
 }
 
-// Malicious returns a finding for each installed package and each report in the
-// data file in dir that says it is malicious, sorted by package and report. A
-// withdrawn report gives none.
+// Find returns a finding for each installed package and each report in the data
+// file in dir that says it is malicious or has an exploited vulnerability, sorted
+// by package and report. A withdrawn report gives none.
 //
 // If it returns an error, there are no findings, and that says nothing about the
 // packages. The error wraps fs.ErrNotExist if there is no data file yet, and
 // [data.ErrInvalid] if it is damaged.
-func Malicious(ctx context.Context, dir string, installed []inventory.Package) ([]Finding, error) {
+func Find(ctx context.Context, dir string, installed []inventory.Package) ([]Finding, error) {
 	byName := installedVersions{}
 	for _, p := range installed {
 		byName.add(p)
 	}
 	verdicts := map[subject][]verdict{}
 	_, err := data.ReadWanted(ctx, dir, byName.wanted, func(r *datapb.Record) error {
-		if r.GetKind() != datapb.Kind_KIND_MALICIOUS || r.GetWithdrawn() != 0 {
+		if r.GetWithdrawn() != 0 {
 			return nil
 		}
 		return byName.judge(ctx, r, verdicts)
@@ -111,7 +114,7 @@ func (i installedVersions) judge(ctx context.Context, r *datapb.Record, verdicts
 			v.parsed = newVersion(ecosystem, v.text)
 			versions[n] = v // for the next report
 		}
-		s := subject{ecosystem, name, v.text, r.GetId()}
+		s := subject{ecosystem, name, v.text, r.GetId(), r.GetKind()}
 		for n, a := range r.GetAffected() {
 			verdicts[s] = addVerdict(verdicts[s], a.GetSource(), listed[n].answer(v.parsed))
 		}
@@ -123,6 +126,7 @@ func (i installedVersions) judge(ctx context.Context, r *datapb.Record, verdicts
 type subject struct {
 	ecosystem             inventory.Ecosystem
 	name, version, report string
+	kind                  datapb.Kind
 }
 
 func (s subject) compare(t subject) int {
@@ -131,6 +135,7 @@ func (s subject) compare(t subject) int {
 		strings.Compare(s.name, t.name),
 		strings.Compare(s.version, t.version),
 		strings.Compare(s.report, t.report),
+		cmp.Compare(s.kind, t.kind),
 	)
 }
 
@@ -163,6 +168,7 @@ func (s subject) finding(verdicts []verdict) (Finding, bool) {
 		return Finding{}, false
 	}
 	return Finding{
+		Kind:            s.kind,
 		Ecosystem:       s.ecosystem,
 		Name:            s.name,
 		Version:         s.version,

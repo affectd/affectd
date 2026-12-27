@@ -1,0 +1,9 @@
+{
+  "name": "fake-kev-web",
+  "version": "1.0.0",
+  "dependencies": {
+    "fake-renderer": "^19.0.0",
+    "fake-bundler": "^6.0.0",
+    "fake-bundler-plugin": "^1.0.0"
+  }
+}
