@@ -26,7 +26,8 @@ import (
 // the headers, the arguments, or any part of a URL. So an MCPServer keeps only
 // parts that are known not to be one, and says where the rest is. Name and
 // Project are kept because they are a label and a folder, though nothing stops
-// a user from putting a credential there.
+// a user from putting a credential there. One in lower case that is where a
+// launcher's package should be can't always be told from a package either.
 type MCPServer struct {
 	// Name is what the configuration calls the server. If there is a URL in
 	// it, only what the URL field would hold is kept. It is "…" if it is very
@@ -36,6 +37,10 @@ type MCPServer struct {
 	// is empty for a server that the tool connects to. It ends in "…" if the
 	// configuration has more in the same place, such as arguments.
 	Command string
+	// Package is what Command runs if it is a launcher: npx, uvx, docker, or
+	// Windows' cmd with one of them. It is empty for any other program, even one
+	// that also runs a package, such as bunx or a script.
+	Package MCPPackage
 	// URL is the scheme, host and port that the tool connects to, without the
 	// rest of the address. It is empty for a server that the tool starts, and
 	// "…" if the host can't be told. If Command is empty too, the
@@ -54,15 +59,14 @@ type MCPServer struct {
 const (
 	// maxMCPConfigSize is large because Claude Code keeps more than servers in
 	// .claude.json. It is usually under a megabyte, but versions that also kept
-	// the prompt history there left files of 65 MB and more. The worst case
-	// measured on crafted files takes 2 seconds and four times the file's size
-	// in memory.
+	// the prompt history there left files of 65 MB and more.
 	maxMCPConfigSize = 64 << 20
 	// maxMCPServers is how many servers are read from one file. The file's
 	// size alone would allow millions.
 	maxMCPServers = 10_000
-	// maxMCPTextSize bounds the names, commands and URLs in one file that are
-	// looked at. 10,000 of the longest would take 16 seconds.
+	// maxMCPTextSize bounds the text in one file that is looked at: names,
+	// commands, arguments, URLs and names in the environment. 10,000 of the
+	// longest names, commands and URLs would take 16 seconds.
 	maxMCPTextSize = 4 << 20
 	// maxMCPLinks is how many paths are tried in one scan, counting each link
 	// and what can be behind it. Most of them don't exist. One can take 40 ms if
@@ -72,21 +76,36 @@ const (
 	// looked at. Real ones are shorter. A longer value isn't cut to size,
 	// because the host in what is left could be the start of a password.
 	maxMCPValueSize = 2 << 10
+	// maxMCPArgs is how many of a server's arguments are looked at. The package
+	// that a launcher runs is among the first.
+	maxMCPArgs = 100
 )
 
 // mcpConfigFiles are the ends of the paths that the tools read MCP servers
 // from. Each is in a home directory or a project, and is matched anywhere
-// under the scan root, which can hold several of both.
+// under the scan root, which can hold several of both. A "*" is a folder with any
+// name.
 //
-// Claude Code also starts servers from places that aren't read: a plugin's
-// plugin.json and bundles, and the front matter of an agent's Markdown file.
+// Claude Code and Cursor also start servers from places that aren't read: a
+// plugin's plugin.json, which can name another file too. So does Claude Code from
+// a plugin's bundles and the front matter of an agent's Markdown file.
 var mcpConfigFiles = []string{
 	// Claude Code: a project's or a plugin's servers, then the user's own.
 	".mcp.json",
 	".claude.json",
+	// An older name for .claude.json. Claude Code uses this file if both exist.
+	// Which one it will use tomorrow can't be told, so servers come from both.
+	".claude/.config.json",
 	// The folder is in ~/Library/Application Support, %APPDATA% or ~/.config.
 	"Claude/claude_desktop_config.json",
+	// The same app with another company's model. On Windows it is in
+	// %LOCALAPPDATA%.
+	"Claude-3p/claude_desktop_config.json",
 	".cursor/mcp.json",
+	// Cursor's plugins: the user's own, then those from a marketplace, whose last
+	// folder is a commit. Some have a .mcp.json instead.
+	".cursor/plugins/local/*/mcp.json",
+	".cursor/plugins/cache/*/*/*/mcp.json",
 	// Windsurf, and its JetBrains plugin.
 	".codeium/windsurf/mcp_config.json",
 	".codeium/windsurf-next/mcp_config.json",
@@ -106,11 +125,11 @@ var mcpConfigFiles = []string{
 }
 
 // endsInPath reports whether the last elements of p, a slash-separated path
-// from toLower, are those of end. It ignores case, because Windows and macOS do
-// when a tool opens its file.
+// from toLower, are those of end, where "*" stands for any. It ignores case,
+// because Windows and macOS do when a tool opens its file.
 func endsInPath(p, end string) bool {
 	for ; end != "."; p, end = path.Dir(p), path.Dir(end) {
-		if !strings.EqualFold(path.Base(p), path.Base(end)) {
+		if base := path.Base(end); base != "*" && !strings.EqualFold(path.Base(p), base) {
 			return false
 		}
 	}
@@ -120,24 +139,29 @@ func endsInPath(p, end string) bool {
 // linkedMCPConfigs returns the MCP configurations that can be read through a
 // link at p, which is either to one or to a folder that can hold some. The walk
 // can't find those by itself: it reaches what the link points to, but under a
-// name that doesn't say what it is.
+// name that doesn't say what it is. more is whether the link can also lead to
+// some in folders whose names aren't known.
 //
 // Only relative links can be read. safeio refuses absolute ones, which every
 // Windows junction is, and the scan reports those.
-func linkedMCPConfigs(p string) []string {
-	// A link in bin is to a program. Claude Code's installer makes an absolute
-	// one, bin/claude, on every machine.
+func linkedMCPConfigs(p string) (configs []string, more bool) {
+	// In bin, these two names are programs. Claude Code's installer makes an
+	// absolute link, bin/claude, on every machine.
 	inBin := strings.EqualFold(path.Base(path.Dir(p)), "bin")
 	lower := toLower(p)
-	var configs []string
 	for _, file := range mcpConfigFiles {
 		for end := file; end != "."; end = path.Dir(end) {
-			if endsInPath(lower, end) && (end == file || !inBin) {
-				configs = append(configs, p+file[len(end):])
+			if !endsInPath(lower, end) || inBin && (end == "Claude" || end == "devin") {
+				continue
+			}
+			if rest := file[len(end):]; strings.Contains(rest, "*") {
+				more = true
+			} else {
+				configs = append(configs, p+rest)
 			}
 		}
 	}
-	return configs
+	return configs, more
 }
 
 // mcpServers is the set of servers found in one scan.
@@ -148,6 +172,9 @@ func (s mcpServers) sorted() []MCPServer {
 		return cmp.Or(
 			cmp.Compare(a.Name, b.Name),
 			cmp.Compare(a.Command, b.Command),
+			cmp.Compare(a.Package.Ecosystem, b.Package.Ecosystem),
+			cmp.Compare(a.Package.Name, b.Package.Name),
+			cmp.Compare(a.Package.Version, b.Package.Version),
 			cmp.Compare(a.URL, b.URL),
 			cmp.Compare(a.Source, b.Source),
 			cmp.Compare(a.Project, b.Project),
@@ -157,7 +184,7 @@ func (s mcpServers) sorted() []MCPServer {
 
 // mcpExtractors returns the extractors for MCP servers: one for the files that
 // the walk finds, and one for those behind links. They add the servers to found
-// and never return a package, because a server has no version or ecosystem.
+// and never return a package, because a server's package isn't an installed one.
 //
 // SCALIBR has no extractor for them.
 func mcpExtractors(found mcpServers) []ecosystemExtractor {
@@ -209,9 +236,9 @@ func (l *mcpLinks) target(info fs.FileInfo) *mcpLinkTarget {
 func (mcpConfig) Name() string { return "affectd/mcp-config" }
 
 func (m mcpConfig) FileRequired(api filesystem.FileAPI) bool {
-	p := toLower(api.Path())
+	p := api.(*fileAPI).lowerPath
 	// The walk asks this about every file, and few get past the first check.
-	if !strings.EqualFold(path.Ext(p), ".json") ||
+	if !strings.HasSuffix(p, ".json") ||
 		!slices.ContainsFunc(mcpConfigFiles, func(file string) bool { return endsInPath(p, file) }) {
 		return false
 	}
@@ -237,9 +264,9 @@ func (m mcpConfig) Extract(ctx context.Context, input *filesystem.ScanInput) (sc
 		return scalibrinv.Inventory{}, err
 	}
 	servers, err := parseMCPConfig(ctx, buf.Bytes(), path.Base(input.Path), &target.limits)
-	for _, s := range servers {
-		s.Source = input.Path
-		m.found[s] = true
+	for i := range servers {
+		servers[i].Source = input.Path
+		m.found[servers[i]] = true
 	}
 	return scalibrinv.Inventory{}, err
 }
@@ -250,9 +277,7 @@ var errTrailingData = errors.New("data after the JSON value")
 // base name. It changes b, and takes what it reads from limits. The servers come
 // without their Source, and those before an error are returned with it.
 func parseMCPConfig(ctx context.Context, b []byte, base string, limits *mcpLimits) ([]MCPServer, error) {
-	if err := blankJSONExtras(b); err != nil {
-		return nil, err
-	}
+	prepareJSON(b)
 	if len(bytes.TrimSpace(b)) == 0 {
 		return nil, nil // the tools take an empty file for no servers
 	}
@@ -273,10 +298,10 @@ func parseMCPConfig(ctx context.Context, b []byte, base string, limits *mcpLimit
 }
 
 // mcpParser reads a configuration one token at a time and keeps nothing but
-// the servers, so that a crafted file can't multiply the memory it takes. Keys
-// count only as they are written, as in the tools. If two servers, projects or
-// lists of servers have the same name, both are read: most parsers use the last,
-// but some merge them. Of two commands or URLs in one server, the last counts.
+// the servers, so that a crafted file can't multiply the memory it takes. If two
+// servers, projects or lists of servers have the same name, both are read: most
+// parsers use the last, but some merge them. Of two commands, lists of arguments
+// or URLs in one server, the last counts.
 type mcpParser struct {
 	// ctx is held so that a cancelled scan doesn't wait for a large file.
 	ctx    context.Context
@@ -290,11 +315,16 @@ type mcpParser struct {
 
 // file reads the whole configuration.
 func (p *mcpParser) file(base string) error {
-	isState := strings.EqualFold(base, ".claude.json")
-	mayUnwrap := strings.EqualFold(base, ".mcp.json")
+	base = toLower(base)
+	isState := base == ".claude.json" || base == ".config.json"
+	mayUnwrap := base == ".mcp.json"
 	wrapped := false
 	var unwrapped []MCPServer
 	err := p.members(func(key string) error {
+		p.checkCase(key, "mcpServers")
+		if isState {
+			p.checkCase(key, "projects")
+		}
 		switch {
 		case key == "mcpServers":
 			// Claude Code takes null, false, 0 and "" for no "mcpServers".
@@ -324,6 +354,7 @@ func (p *mcpParser) project(folder string) error {
 		folder = leftOut // or each of its servers could come with megabytes
 	}
 	return p.members(func(key string) error {
+		p.checkCase(key, "mcpServers")
 		if key != "mcpServers" {
 			return p.dec.SkipValue()
 		}
@@ -356,41 +387,161 @@ func (p *mcpParser) server(name, project string) ([]MCPServer, error) {
 		return nil, ErrIncomplete
 	}
 	p.limits.servers--
-	var command, url, serverURL string
-	err := p.members(func(key string) (err error) {
-		switch key {
-		case "command":
-			command, err = p.text()
-		case "url":
-			url, err = p.text()
-		case "serverUrl": // Windsurf's name for it
-			serverURL, err = p.text()
-		default:
-			err = p.dec.SkipValue()
+	e, err := p.entry()
+	for _, s := range []string{name, e.command, e.url, e.serverURL} {
+		if len(s) > maxMCPValueSize {
+			continue
 		}
-		return err
-	})
-	for _, s := range []string{name, command, url, serverURL} {
-		if len(s) <= maxMCPValueSize {
-			p.limits.text -= len(s)
+		if err := p.countText(len(s)); err != nil {
+			return nil, err
 		}
-	}
-	if p.limits.text < 0 {
-		return nil, ErrIncomplete
 	}
 	server := MCPServer{Name: mcpName(name), Project: project}
 	var servers []MCPServer
-	for _, program := range mcpPrograms(command) {
+	for _, program := range mcpPrograms(e.command) {
 		s := server
 		s.Command = program
+		s.Package = launchedPackage(program, e.args)
 		servers = append(servers, s)
 	}
-	for _, address := range append(mcpAddresses(url), mcpAddresses(serverURL)...) {
+	for _, address := range append(mcpAddresses(e.url), mcpAddresses(e.serverURL)...) {
 		s := server
 		s.URL = address
 		servers = append(servers, s)
 	}
 	return servers, err
+}
+
+// mcpEntry is what is looked at in a server's entry.
+type mcpEntry struct {
+	command, url, serverURL string
+	// args is empty if something else could change what they mean to a
+	// launcher, which then runs an unknown package.
+	args []string
+}
+
+func (p *mcpParser) entry() (mcpEntry, error) {
+	var e mcpEntry
+	known := true // what the arguments mean
+	err := p.members(func(key string) (err error) {
+		switch key {
+		case "command":
+			e.command, err = p.text()
+		case "args":
+			e.args, err = p.arguments()
+		case "env":
+			var changes bool
+			changes, err = p.changesLauncher()
+			known = known && !changes
+		case "cwd", "envFile", "__proto__":
+			// The settings that a launcher reads can be there, or any other field.
+			known = false
+			err = p.dec.SkipValue()
+		case "url":
+			e.url, err = p.text()
+		case "serverUrl": // Windsurf's name for it
+			e.serverURL, err = p.text()
+		default:
+			if p.checkCase(key, "command", "args", "env", "cwd", "envFile", "url", "serverUrl") {
+				known = false
+			}
+			err = p.dec.SkipValue()
+		}
+		return err
+	})
+	if !known || err != nil {
+		e.args = nil
+	}
+	return e, err
+}
+
+// arguments reads the list of strings that comes next. Anything else in it is
+// "", and anything else than a list has none. If there are more than maxMCPArgs,
+// leftOut stands for the rest.
+func (p *mcpParser) arguments() ([]string, error) {
+	if p.dec.PeekKind() != jsontext.KindBeginArray {
+		return nil, p.dec.SkipValue()
+	}
+	if _, err := p.dec.ReadToken(); err != nil {
+		return nil, err
+	}
+	var args []string
+	for p.dec.PeekKind() != jsontext.KindEndArray {
+		if len(args) > maxMCPArgs {
+			if err := p.dec.SkipValue(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		arg, err := p.text()
+		if err == nil {
+			err = p.countText(len(arg))
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(args) == maxMCPArgs {
+			arg = leftOut
+		}
+		args = append(args, arg)
+	}
+	_, err := p.dec.ReadToken()
+	return args, err
+}
+
+// countText counts n bytes towards the limit for the text that is looked at.
+func (p *mcpParser) countText(n int) error {
+	if p.limits.text -= n; p.limits.text < 0 {
+		return ErrIncomplete
+	}
+	return nil
+}
+
+// The environment variables, in lower case, that are known to change which
+// launcher runs or what it does: by its options, by where it finds itself, its
+// settings and its cache, by code that is loaded into it, or by which registry it
+// trusts.
+var (
+	launcherPrefixes  = []string{"npm_config_", "uv_", "docker_", "xdg_", "ld_", "dyld_"}
+	launcherVariables = map[string]bool{
+		"path": true, "pathext": true, "comspec": true,
+		"home": true, "homedrive": true, "homepath": true, "userprofile": true, "appdata": true, "localappdata": true,
+		"prefix": true, "destdir": true, // npm's own folder, and what is before it
+		"node_options": true, "pythonpath": true, "pythonhome": true, "bash_env": true,
+		"node_extra_ca_certs": true, "node_tls_reject_unauthorized": true, "ssl_cert_file": true, "ssl_cert_dir": true,
+	}
+)
+
+// changesLauncher reads the environment that comes next, and reports whether any
+// of it can change what a launcher runs. Only the names are looked at.
+func (p *mcpParser) changesLauncher() (changes bool, err error) {
+	if p.dec.PeekKind() != jsontext.KindBeginObject {
+		return false, p.dec.SkipValue()
+	}
+	err = p.members(func(name string) error {
+		if err := p.countText(len(name) + 1); err != nil {
+			return err
+		}
+		name = strings.ToLower(name)
+		if launcherVariables[name] || slices.ContainsFunc(launcherPrefixes, func(prefix string) bool { return strings.HasPrefix(name, prefix) }) {
+			changes = true
+		}
+		return p.dec.SkipValue()
+	})
+	return changes, err
+}
+
+// checkCase reports whether key is one of names but for its case. JavaScript's
+// parser ignores such a key, and others, such as Go's, take it for the name. So
+// what it holds isn't read, and the file is incomplete.
+func (p *mcpParser) checkCase(key string, names ...string) bool {
+	for _, name := range names {
+		if key != name && strings.EqualFold(key, name) {
+			p.incomplete = true
+			return true
+		}
+	}
+	return false
 }
 
 // members calls read for each member of the object that comes next. read must

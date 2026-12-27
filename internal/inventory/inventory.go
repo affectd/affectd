@@ -1,9 +1,12 @@
 // Package inventory lists what is installed under a scan root: packages from
 // lockfiles and from installed package directories, editor extensions, and the
-// MCP servers that AI tools are configured to use. It parses with OSV-SCALIBR's
-// extractors, or its own where those cover more places or misread a file, and
-// reads every file through internal/safeio. Each new ecosystem is another set of
-// extractors here, never a special case in matching.
+// MCP servers that AI tools are configured to use. It parses most lockfiles and
+// the metadata of Python packages with OSV-SCALIBR's extractors, and the rest
+// itself: yarn.lock, pnpm-lock.yaml, Pipfile.lock, requirements files, the
+// package.json of installed packages and extensions, the editors' lists of
+// extensions, and MCP configurations. It reads every file through
+// internal/safeio. Each new ecosystem is another set of extractors here, never a
+// special case in matching.
 //
 // Everything it returns is attacker-written: names, versions and paths come
 // from scanned files. Strip control and invisible characters before display.
@@ -21,7 +24,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	pathpkg "path"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,6 +49,9 @@ const (
 	// OSV calls "VSCode:https://open-vsx.org", because nothing on disk records
 	// which of the two an extension came from.
 	VSCode Ecosystem = "VSCode"
+	// Docker is the ecosystem of container images, from Docker Hub or, if the
+	// name starts with a host, from another registry. Only an [MCPPackage] is in it.
+	Docker Ecosystem = "Docker"
 )
 
 // normalize returns the one spelling of a package's name that the ecosystem's
@@ -74,13 +80,13 @@ type Package struct {
 	// Git repository or a URL, or a package whose package.json is missing or
 	// broken. Such a package can be any version, so matching mustn't take it as
 	// unaffected. It isn't always a semantic version: yarn gives the packages of
-	// a workspace "0.0.0-use.local". It is spelled as the file has it, and one
-	// version can have several spellings: to PyPI, v1.0 and 1.0 are the same.
+	// a workspace "0.0.0-use.local". PyPI's is spelled as the file has it, and one
+	// version can have several spellings there, such as v1.0 and 1.0.
 	Version string
 	// Locations are the files that list this version, the folders of installed
-	// packages that have no package.json, and the extension folders named after
-	// it, relative to the scan root with forward slashes, sorted. There is at
-	// least one.
+	// packages that have no package.json or Python metadata file, and the
+	// extension folders named after it, relative to the scan root with forward
+	// slashes, sorted. There is at least one.
 	Locations []string
 }
 
@@ -115,16 +121,19 @@ var (
 	// that it can't quote the file.
 	ErrUnparsable = errors.New("file could not be parsed")
 	// ErrIncomplete means a file was read, but it lists or includes packages
-	// or MCP servers in a way the scan can't follow, or more servers than it
-	// reads. Those it could follow are reported.
-	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify, or more than it reads")
+	// or MCP servers in a way the scan can't follow, an extension that the
+	// editor loads from outside its extensions folder, or more servers than the
+	// scan reads. Those it could follow are reported.
+	ErrIncomplete = errors.New("file lists packages or MCP servers that the scan can't identify or find, or more than it reads")
 	// ErrLinkNotFollowed means a link has a name that the scan looks for, or
 	// stands where an editor keeps its extensions. Its target is scanned only
 	// if the walk finds it under such a name too.
 	ErrLinkNotFollowed = errors.New("link was not followed, so what it leads to may not have been scanned")
-	// ErrPackagesRoot means the scan root is a node_modules folder, a scope's
-	// folder in one, or the folder of a package in one.
-	ErrPackagesRoot = errors.New("scan root is an installed package or a folder of them; scan the project that it is in")
+	// ErrPackagesRoot means the scan root is a node_modules, site-packages or
+	// dist-packages folder, or is anywhere in one, or is a Python package's egg
+	// or metadata folder. It also means an editor's folder, its extensions folder,
+	// or anywhere in that.
+	ErrPackagesRoot = errors.New("scan root is an installed package, in one, or a folder of them; scan the project or home folder that it is in")
 	// ErrExtractorPanic means an extractor panicked on a file. The scan
 	// recovers and goes on.
 	ErrExtractorPanic = errors.New("extractor crashed on this file")
@@ -137,20 +146,12 @@ var (
 // folder of them, or the walk itself fails, such as when ctx is done or root
 // can't be read.
 func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
-	// Installed packages are recognised by their path below the root, so these
-	// wouldn't be found.
-	dir, err := filepath.Abs(root.Name())
+	inPackage, err := inInstalledPackage(root.Name())
 	if err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
 	}
-	target, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		target = dir // Windows can open some folders that this can't resolve
-	}
-	for _, p := range []string{filepath.ToSlash(dir), filepath.ToSlash(target)} {
-		if _, ok := packageFolder(p); ok || holdsPackages(p) {
-			return nil, fmt.Errorf("inventory: scan %q: %w", dir, ErrPackagesRoot)
-		}
+	if inPackage {
+		return nil, fmt.Errorf("inventory: scan %q: %w", root.Name(), ErrPackagesRoot)
 	}
 	npm, err := npmExtractors()
 	if err != nil {
@@ -169,8 +170,41 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 	return res, nil
 }
 
+// inInstalledPackage reports whether the folder dir is an installed package or an
+// editor's extension, or is in one, or holds them. Installed packages are recognised by their path below the
+// root, so the scan wouldn't find some of those in such a root, and would take
+// what they ship for the user's own.
+func inInstalledPackage(dir string) (bool, error) {
+	clean, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	// The path's text doesn't say where it leads: "link/.." is the folder that
+	// holds the link's target, and Abs drops both. So links are resolved in the
+	// path as it was given.
+	if !filepath.IsAbs(dir) {
+		wd, err := filepath.Abs(".")
+		if err != nil {
+			return false, err
+		}
+		dir = wd + string(filepath.Separator) + dir
+	}
+	target, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		target = clean // Windows can open some folders that this can't resolve
+	}
+	for _, p := range []string{filepath.ToSlash(clean), filepath.ToSlash(target)} {
+		_, _, dist := distFolder(p)
+		_, _, egg := distFolder(p + "/EGG-INFO")
+		if dist || egg || insideInstalled(p+"/any") || inEditorFolder(p) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
-	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}}
+	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}, dists: distFolders{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
 		if err != nil && path == "." {
 			return err // nothing was scanned, which isn't an empty inventory
@@ -183,6 +217,7 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
 		s.npm.visit(path, d)
+		s.dists.visit(path, d)
 		// Links aren't followed: whatever they point to inside the root is
 		// reached by the walk itself, though maybe under a name that hides what
 		// it is. Only those to MCP configurations are, because people keep these
@@ -193,8 +228,8 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			s.scanFile(ctx, path, d)
 		case isLink(d.Type()):
 			s.nameExtension(path)
-			if configs := linkedMCPConfigs(path); len(configs) > 0 {
-				s.scanLinked(ctx, path, d, configs)
+			if configs, more := linkedMCPConfigs(path); len(configs) > 0 || more {
+				s.scanLinked(ctx, path, d, configs, more)
 			} else {
 				s.skipLink(path, d)
 			}
@@ -224,6 +259,7 @@ type scanner struct {
 	errors     []FileError
 	linked     int // how many paths through links were tried
 	npm        npmFolders
+	dists      distFolders
 }
 
 // nameExtension records the extension that the folder at path, or a link to
@@ -240,13 +276,24 @@ func isLink(mode fs.FileMode) bool {
 	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
-// skipLink reports the link at path if an extractor wants a file of that name or
-// the link can hide packages or extensions, and the package that the path itself
-// names.
+// skipLink reports the link at path if it can hide packages or extensions.
 func (s *scanner) skipLink(path string, d fs.DirEntry) {
+	if s.linkHides(path, d) {
+		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+	}
+}
+
+// linkHides reports whether an extractor for packages wants a file with the name
+// of the link at path, or the link can hide packages or extensions. It records the
+// package that the path itself names. A link named after an extension hides one
+// too, because the folder it leads to can hold a different one.
+func (s *scanner) linkHides(path string, d fs.DirEntry) bool {
 	api := newFileAPI(path, d)
 	hides := hidesPackages(s.root, path) || linkHidesExtensions(path)
 	for _, ex := range s.extractors {
+		if _, ok := ex.fileExtractor.(mcpConfig); ok {
+			continue // scanLinked reads those
+		}
 		if wanted, err := fileRequired(ex, api); !wanted && err == nil {
 			continue
 		}
@@ -255,9 +302,30 @@ func (s *scanner) skipLink(path string, d fs.DirEntry) {
 			s.add(p, path)
 		}
 	}
-	if hides {
-		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+	return hides
+}
+
+// hidesPackages reports whether the link at path p has a name by which the scan
+// knows what is in a folder, but leads to one where the scan doesn't look for
+// that, or gives the packages another scope. The links that npm and pnpm make are
+// to the folders of single packages. A virtual environment can have any name, so
+// one is hidden only if the link leads to where the walk may not get.
+func hidesPackages(root *safeio.Root, p string) bool {
+	venv := isVirtualEnv(path.Base(p))
+	if !venv && !knownFolder(p) {
+		return false
 	}
+	target, err := root.LinkTarget(p)
+	if err != nil || venv {
+		return err != nil
+	}
+	return !knownFolder(target) || !strings.EqualFold(path.Base(target), path.Base(p))
+}
+
+// knownFolder reports whether the scan reads files in the folder at path p
+// because of its name.
+func knownFolder(p string) bool {
+	return holdsPackages(p) || isSitePackages(path.Base(p)) || isRequirements(p+"/any.txt")
 }
 
 // scanFile runs every extractor that wants the file at path.
@@ -283,16 +351,17 @@ func (s *scanner) scanFile(ctx context.Context, path string, d fs.DirEntry) {
 	}
 }
 
-// scanLinked reads configs, the MCP configurations that can be behind the link at
-// path. A link that wasn't followed gives one error, however many it can hide.
-func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, configs []string) {
-	missed := linkHidesExtensions(path)
+// scanLinked reads configs, the MCP configurations that can be behind the link
+// called name. more is whether there can be others, which aren't looked for. A link that
+// wasn't followed gives one error, however many it can hide.
+func (s *scanner) scanLinked(ctx context.Context, name string, d fs.DirEntry, configs []string, more bool) {
+	missed := s.linkHides(name, d) || more
 	s.linked += 1 + len(configs)
-	toFile, err := s.resolveLink(ctx, path)
+	toFile, err := s.resolveLink(ctx, name)
 	switch {
 	case err != nil:
 		missed, configs = true, nil
-	case toFile && configs[0] != path:
+	case toFile && !slices.Contains(configs, name):
 		configs = nil // they would be in a folder
 	}
 	for _, config := range configs {
@@ -303,7 +372,7 @@ func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, co
 		}
 		s.errors = s.errors[:before]
 		// The folder doesn't hold it, or holds a link that leads nowhere.
-		for p := config; p != path; p = pathpkg.Dir(p) {
+		for p := config; p != name; p = path.Dir(p) {
 			if link, err := s.root.IsSymlink(p); err == nil && link {
 				s.errors = append(s.errors, FileError{p, ErrLinkNotFollowed})
 				break
@@ -311,7 +380,7 @@ func (s *scanner) scanLinked(ctx context.Context, path string, d fs.DirEntry, co
 		}
 	}
 	if missed {
-		s.errors = append(s.errors, FileError{path, ErrLinkNotFollowed})
+		s.errors = append(s.errors, FileError{name, ErrLinkNotFollowed})
 	}
 }
 
@@ -335,6 +404,9 @@ func (s *scanner) resolveLink(ctx context.Context, path string) (toFile bool, er
 }
 
 func (s *scanner) add(p Package, path string) {
+	if p.Ecosystem == NPM || p.Ecosystem == VSCode { // both use npm's version parser
+		p.Version = cleanVersion(p.Version)
+	}
 	k := key{p.Ecosystem, p.Name, p.Version}
 	if s.found[k] == nil {
 		s.found[k] = map[string]bool{}
@@ -346,6 +418,12 @@ func (s *scanner) result() *Result {
 	for folder, used := range s.npm {
 		if name, _ := packageFolder(folder); used {
 			s.add(Package{Ecosystem: NPM, Name: name}, folder)
+		}
+	}
+	dist := ecosystemExtractor{fileExtractor: installedMetadata{}, ecosystem: PyPI}
+	for folder := range s.dists {
+		for _, p := range dist.namedBy(folder) {
+			s.add(p, folder)
 		}
 	}
 	pkgs := make([]Package, 0, len(s.found))

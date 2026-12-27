@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -80,10 +81,21 @@ func isExtensionsDir(dir string) bool {
 
 // linkHidesExtensions reports whether a link at p can lead to extensions that
 // the scan misses. They are recognised by the editor's path to them, and the
-// walk reaches the link's target under another path, if at all. A link named
-// after its extension hides nothing.
+// walk reaches the link's target under another path, if at all.
 func linkHidesExtensions(p string) bool {
-	return isEditorFolder(p) || isExtensionsDir(p) || isExtensionsDir(path.Dir(p)) && len(namedByFolder(p)) == 0
+	return isEditorFolder(p) || isExtensionsDir(p) || isExtensionsDir(path.Dir(p))
+}
+
+// inEditorFolder reports whether p is an editor's folder, its extensions folder
+// or anything below that, where a scan that starts at p wouldn't recognise the
+// extensions.
+func inEditorFolder(p string) bool {
+	for dir := p; dir != path.Dir(dir); dir = path.Dir(dir) {
+		if isExtensionsDir(dir) {
+			return true
+		}
+	}
+	return isEditorFolder(p)
 }
 
 // extensionList reads extensions.json, an array in which the editor records
@@ -118,11 +130,11 @@ func (extensionList) Extract(_ context.Context, input *filesystem.ScanInput) (sc
 		if err := dec.Decode(&entry); err != nil {
 			return inv, err
 		}
-		p := listedExtension(entry)
+		p, complete := listedExtension(entry)
 		if p != nil {
 			inv.Packages = append(inv.Packages, p)
 		}
-		if p == nil || p.Version == "" {
+		if !complete {
 			incomplete = ErrIncomplete
 		}
 	}
@@ -139,17 +151,35 @@ var errNotList = errors.New("extensions.json is not one array")
 
 // listedExtension returns the extension in one entry of extensions.json, or
 // nil if the entry doesn't name one. Its version is empty if the entry doesn't
-// give it.
-func listedExtension(entry json.RawMessage) *extractor.Package {
+// give it. An entry is complete if it gives both, and the scan looks at the
+// folder that it points to.
+func listedExtension(entry json.RawMessage) (p *extractor.Package, complete bool) {
 	var fields, identifier map[string]json.RawMessage
 	if json.Unmarshal(entry, &fields) != nil || json.Unmarshal(fields["identifier"], &identifier) != nil {
-		return nil
+		return nil, false
 	}
-	id := stringField(identifier, "id")
+	id, version := stringField(identifier, "id"), cleanVersion(stringField(fields, "version"))
 	if id == "" {
-		return nil
+		return nil, false
 	}
-	return &extractor.Package{Name: id, Version: stringField(fields, "version")}
+	return &extractor.Package{Name: id, Version: version}, version != "" && !isElsewhere(fields)
+}
+
+// isElsewhere reports whether the editor loads the extension in this entry of
+// extensions.json from anywhere but a folder directly inside the list's own.
+// The editor gives every extension there a relativeLocation, which is the
+// folder's name, so an entry with only the address in location is elsewhere.
+// VS Code briefly wrote the name in location instead. It doesn't load an entry
+// that has neither.
+func isElsewhere(entry map[string]json.RawMessage) bool {
+	folder := cmp.Or(stringField(entry, "relativeLocation"), stringField(entry, "location"))
+	if folder == "" {
+		_, ok := entry["location"]
+		return ok
+	}
+	// Windows also takes a backslash as a separator, and ignores dots and
+	// spaces at the end of a name. Only "." and ".." lead out without one.
+	return strings.ContainsAny(folder, `/\`) || strings.Trim(folder, ". ") == ""
 }
 
 // extensionManifest reads the package.json of an extension's folder.
@@ -177,7 +207,7 @@ func (extensionManifest) Extract(_ context.Context, input *filesystem.ScanInput)
 	if err := json.Unmarshal(b, &fields); err != nil {
 		return scalibrinv.Inventory{}, err
 	}
-	name, version := stringField(fields, "name"), stringField(fields, "version")
+	name, version := stringField(fields, "name"), cleanVersion(stringField(fields, "version"))
 	if name == "" {
 		return scalibrinv.Inventory{}, errNoName
 	}
@@ -211,8 +241,8 @@ var (
 	// version 1.2.3-web ends in -web-universal.
 	platformSuffix = regexp.MustCompile(`(?i)-(?:(?:win32|linux|alpine|darwin)-(?:x64|arm64|armhf|ia32)|web|universal|unknown|undefined)$`)
 	// versionStart matches where a version can start in a folder's name,
-	// with the prefixes that VS Code's version parser ignores.
-	versionStart = regexp.MustCompile(`(?i)-[v=\s]*\d+\.\d+\.\d+`)
+	// with the prefixes that cleanVersion removes.
+	versionStart = regexp.MustCompile(`(?i)-[v=\s\v\x{85}\p{Z}\x{feff}]*\d+\.\d+\.\d+`)
 )
 
 // namedByFolder returns the extension that the folder at the slash-separated

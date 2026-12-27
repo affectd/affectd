@@ -27,10 +27,10 @@ var (
 // would take more memory than maxTOMLCost. A limit on the file's size alone
 // would have to be too low for real lockfiles.
 //
-// It also refuses two things that no real lockfile has and that leave it
+// It also refuses three things that no real lockfile has and that leave it
 // unclear which packages are listed: a key such as "Version", which differs
-// from an identifying one only in its spelling, and a multi-line string with a
-// line that looks like a package's name.
+// from an identifying one only in its spelling, a top-level "distribution = ",
+// and a multi-line string with a line that looks like a package's name.
 //
 // It reads b once, telling apart only strings, comments, brackets and keys.
 // Malformed files are left for the parser to reject, so what follows the first
@@ -47,6 +47,7 @@ func checkTOML(b []byte) error {
 	)
 	// enter adds a key or table name to path.
 	enter := func(name []byte) {
+		top := path == 0
 		parts := 1 + bytes.Count(name, []byte("."))
 		path += len(name) + parts*tomlPartLen
 		if bytes.ContainsAny(name, `"'`) {
@@ -54,7 +55,7 @@ func checkTOML(b []byte) error {
 			path += len(name)
 		}
 		cost += parts * tomlKeyCost(path)
-		err = checkTOMLKey(name)
+		err = checkTOMLKey(name, top)
 	}
 	b = trimTOMLMark(b)
 	for i := 0; i < len(b); i++ {
@@ -132,7 +133,14 @@ func tomlKeyCost(path int) int { return 400 + 2*path }
 // checkTOMLKey refuses a key that differs only in case from one of those that
 // say what a package is. An escape can spell any letter, and no lockfile needs
 // one in a key.
-func checkTOMLKey(key []byte) error {
+//
+// It also refuses the key "distribution" at the top level, which top says key is
+// at. In a uv.lock that is another name for the list of packages, but uv only ever
+// wrote it as tables, which uvPackages takes care of.
+func checkTOMLKey(key []byte, top bool) error {
+	if top && string(bytes.Trim(key, " \t\r\n\"'")) == "distribution" {
+		return errTOMLKey
+	}
 	if bytes.IndexByte(key, '\\') >= 0 {
 		return errTOMLKey
 	}

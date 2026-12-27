@@ -10,7 +10,7 @@
     "tickets": {
       "type": "stdio",
       "command": "npx",
-      "args": ["--no", "fake-tickets-server", "--api-key=FAKE-api-key-0000", "--token", "FAKE-npm-token-0000"],
+      "args": ["--no-install", "fake-tickets-server", "--api-key=FAKE-api-key-0000", "--token", "FAKE-npm-token-0000"],
       "env": { "TICKETS_TOKEN": "FAKE-tickets-token-0000" }
     }
   },

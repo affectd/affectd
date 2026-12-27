@@ -2,7 +2,7 @@
   "mcpServers": {
     "files": {
       "command": "C:\\Program Files\\nodejs\\npx.cmd",
-      "args": ["--no", "fake-files-server", "C:\\Users\\fake-user\\Documents"],
+      "args": ["--no-install", "fake-files-server", "C:\\Users\\fake-user\\Documents"],
       "env": { "FILES_TOKEN": "FAKE-files-token-0000" }
     }
   }
