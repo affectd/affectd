@@ -160,6 +160,22 @@ func TestMatchMalicious(t *testing.T) {
 	}
 }
 
+func TestMatchExploited(t *testing.T) {
+	const kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
+	want := []Finding{
+		{Kind: kind, Ecosystem: inventory.PyPI, Name: "fake-agent-server", Version: "1.9.1", Report: "PYSEC-0000-3", Source: "pypa", SourcesDisagree: true},
+		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-bundler", Version: "6.2.0", Report: "GHSA-0000-2", Source: "ghsa"},
+		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-renderer", Version: "19.1.0", Report: "GHSA-0000-1", Source: "ghsa"},
+	}
+	installed := scan(t, "kev-project")
+	if len(installed) != 6 {
+		t.Errorf("kev-project has %d packages, want 6 with the ones that aren't affected", len(installed))
+	}
+	if got := find(t, installed, fixtureReports()...); !slices.Equal(got, want) {
+		t.Errorf("kev-project:\ngot  %+v\nwant %+v", got, want)
+	}
+}
+
 // listedBy returns the versions that a lists.
 func listedBy(ecosystem inventory.Ecosystem, a *datapb.Affected) *versionSet {
 	var s versionSet
