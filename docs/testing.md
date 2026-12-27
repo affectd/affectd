@@ -35,7 +35,7 @@ Unit tests are table-driven, sit next to the code and check actual values. Each 
 - **Every failure path.** Each error a function can return has a case that produces it.
 - **Attacker-written input.** Every parser of user files or threat data has a fuzz target. In v0.1 that means `FuzzSafeIORead`, the npm and Python lockfile extractors run through our wrapper (a panic inside OSV-SCALIBR would stop protection), the editor-extension and MCP configuration parsers, the threat-data decoder, the campaign-pack loader, local API request handling, and the function that strips control and invisible characters before display. Fuzz targets check properties as well as "no panic". For example, the stripper's output never contains a control character, and stripping twice changes nothing.
 - **Matching against a reference.** `FuzzMatchReference` compares the matcher with a deliberately simple one written in the test, which goes through every report for each package, on small generated inventories and data files. Any disagreement is a bug.
-- **Package identity.** These cases cause missed or false findings: PyPI name normalisation (`Foo_Bar` and `foo-bar` are one package), npm scoped names and aliases, and the same name in two ecosystems, which must stay apart.
+- **Package identity.** These cases cause missed or false findings: PyPI name normalisation (`Foo_Bar` and `foo-bar` are one package), npm scoped names and aliases, and the same name in two ecosystems, which must stay apart. Editor extensions' IDs ignore case, and reports for `VSCode:https://open-vsx.org` match the inventory's `VSCode` extensions too, because an installed extension doesn't record its registry.
 
 When fuzzing finds a crash, Go saves the input under the package's `testdata/fuzz/`. Commit it so it becomes a regression case. Mutation testing stays weekly on the `CRITICAL` packages in the Makefile. A surviving mutant gets a new test, never an exclusion.
 
@@ -80,7 +80,7 @@ The real trust root and live data are covered outside these tests. `data-watch.y
 ### Later milestones
 
 - `affectd watch`: newer data served while the binary is running produces an alert for a package installed before it. This is the headline flow, and it gets an end-to-end test once the service exists.
-- macOS app: Swift Testing unit tests run in the existing `swift` CI job from the app's first commit. A contract test then runs the app's generated client against the real service over its socket.
+- macOS app: Swift Testing unit tests run in a CI job that the app's first commit adds, on `macos-latest`, to `ci.yml` and to the jobs that `ci-ok` needs. A contract test then runs the app's generated client against the real service over its socket.
 - Local API compatibility: from the first release, CI runs `buf breaking` against the base branch, so a non-additive change to `proto/` fails. Apps and the service may come from different releases.
 - Add `internal/respond` to `CRITICAL` for mutation testing when it's built, because it carries out the response order that protects against dead-man switches.
 

@@ -1,0 +1,1 @@
+{ "mcpServers": { "tools": { "command": "python", "args": ["./tools/server.py"] } } }
