@@ -279,7 +279,8 @@ type Record struct {
 	Ecosystem string `protobuf:"bytes,4,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
 	// The package name as the source publishes it. Attacker-controlled text.
 	Name string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
-	// Affected versions in authority order: the first entry decides.
+	// Affected versions in authority order. One entry that lists a version is
+	// enough.
 	Affected  []*Affected     `protobuf:"bytes,6,rep,name=affected,proto3" json:"affected,omitempty"`
 	Exploited []*Exploitation `protobuf:"bytes,7,rep,name=exploited,proto3" json:"exploited,omitempty"`
 	// A short description. Attacker-controlled text.

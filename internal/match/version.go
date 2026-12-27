@@ -19,7 +19,7 @@ type version struct {
 	// order is nil if text can't be compared by the ecosystem's rules. The
 	// parsers accept anything, and put what they can't read before every real
 	// version, where it would look unaffected.
-	order semantic.Version
+	order order
 	// rebuilt is set for a PyPI version such as 1.0+cu118: a rebuild of 1.0, which
 	// it is.
 	rebuilt *version
@@ -29,12 +29,11 @@ var (
 	// npmVersion matches what npm takes for a version, and the shorter forms that
 	// reports use for the ends of a range.
 	npmVersion = regexp.MustCompile(`^v?\d+(?:\.\d+){0,2}(?:[-+][0-9A-Za-z.+-]+)?$`)
-	// negativePart matches npm versions such as 1.0.0--1. SCALIBR takes the -1 for
-	// a number, and npm for a word, so they are ordered differently.
-	negativePart = regexp.MustCompile(`^[^-+]*-(?:[^+]*\.)?-\d+(?:[.+]|$)`)
 	// lowestPyPI is before every other version that PEP 440 allows. The parser
 	// puts all that it doesn't allow before that.
 	lowestPyPI, _ = semantic.ParsePyPIVersion("0.dev0")
+	// localSeparators are the other separators that PEP 440 reads as a dot.
+	localSeparators = strings.NewReplacer("-", ".", "_", ".")
 )
 
 // newVersion parses text, which internal/inventory and internal/data limit to 256
@@ -43,27 +42,124 @@ func newVersion(ecosystem inventory.Ecosystem, text string) *version {
 	v := &version{text: text}
 	switch ecosystem {
 	case inventory.NPM:
-		if npmVersion.MatchString(text) && !negativePart.MatchString(text) {
-			v.order = semantic.ParseSemverVersion(text)
+		if npmVersion.MatchString(text) {
+			v.order = newNPMOrder(text)
 		}
 	case inventory.PyPI:
 		parsed, err := semantic.ParsePyPIVersion(text)
-		if err != nil || order(parsed, lowestPyPI) < 0 {
+		if err != nil || comparePyPI(&parsed, &lowestPyPI) < 0 {
 			break
 		}
-		v.order = parsed
-		if public, _, ok := strings.Cut(text, "+"); ok {
-			v.rebuilt = newVersion(ecosystem, public)
+		public, local, ok := strings.Cut(text, "+")
+		if !ok {
+			v.order = &pypiOrder{public: parsed}
+			break
 		}
+		if parsed, err = semantic.ParsePyPIVersion(public); err != nil {
+			break
+		}
+		v.order = &pypiOrder{parsed, localSeparators.Replace(strings.ToLower(strings.TrimSpace(local)))}
+		v.rebuilt = &version{text: public, order: &pypiOrder{public: parsed}}
 	}
 	return v
 }
 
-// order compares two versions that were parsed by the same rules, for which
-// Compare has no error.
-func order(a, b semantic.Version) int {
-	c, _ := a.Compare(b)
+// order is a version's place among those of its ecosystem. compare takes only
+// another of the same type.
+type order interface {
+	compare(order) int
+}
+
+// SCALIBR reads the parts of a prerelease of npm, and of what follows the + in a
+// PyPI version, as numbers again for each comparison. That takes far too long for
+// a report with thousands of long versions, so those are compared here. SCALIBR
+// also orders npm's 1.0.0--1 differently than npm does.
+
+type pypiOrder struct {
+	public semantic.PyPIVersion
+	local  string // what follows the +, with dots as separators
+}
+
+func (o *pypiOrder) compare(other order) int {
+	p := other.(*pypiOrder)
+	return cmp.Or(
+		comparePyPI(&o.public, &p.public),
+		falseFirst(o.local != "", p.local != ""),
+		compareDotted(o.local, p.local, false),
+	)
+}
+
+func comparePyPI(a, b *semantic.PyPIVersion) int {
+	c, _ := a.Compare(*b) // it has no error for two PyPI versions
 	return c
+}
+
+type npmOrder struct {
+	numbers    [3]string
+	prerelease string // empty for a release
+}
+
+// newNPMOrder takes a text that npmVersion matches.
+func newNPMOrder(text string) *npmOrder {
+	text, _, _ = strings.Cut(strings.TrimPrefix(text, "v"), "+")
+	numbers, prerelease, _ := strings.Cut(text, "-")
+	o := &npmOrder{prerelease: prerelease}
+	for i := range o.numbers {
+		o.numbers[i], numbers, _ = strings.Cut(numbers, ".")
+	}
+	return o
+}
+
+func (o *npmOrder) compare(other order) int {
+	p := other.(*npmOrder)
+	for i := range o.numbers {
+		if c := compareNumbers(o.numbers[i], p.numbers[i]); c != 0 {
+			return c
+		}
+	}
+	return cmp.Or(
+		falseFirst(o.prerelease == "", p.prerelease == ""),
+		compareDotted(o.prerelease, p.prerelease, true),
+	)
+}
+
+// compareDotted compares texts part by part: numbers by value, words as text, and
+// a number before a word if numbersFirst is set and after it if not. If one text
+// is the start of the other, it comes first.
+func compareDotted(a, b string, numbersFirst bool) int {
+	for moreA, moreB := true, true; moreA && moreB; {
+		var partA, partB string
+		partA, a, moreA = strings.Cut(a, ".")
+		partB, b, moreB = strings.Cut(b, ".")
+		c := 0
+		switch numA, numB := isNumber(partA), isNumber(partB); {
+		case numA && numB:
+			c = compareNumbers(partA, partB)
+		case numA != numB:
+			c = falseFirst(numA != numbersFirst, numB != numbersFirst)
+		default:
+			c = strings.Compare(partA, partB)
+		}
+		if c = cmp.Or(c, falseFirst(moreA, moreB)); c != 0 {
+			return c
+		}
+	}
+	return 0
+}
+
+func isNumber(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// compareNumbers compares numbers of any length. A missing one is 0.
+func compareNumbers(a, b string) int {
+	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+	return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
 }
 
 // answer is what a source says about one version. A higher one is worse, and
@@ -82,8 +178,8 @@ const (
 // publishes a malicious package can make it have thousands, and a lockfile can
 // have as many, so each is parsed once and looked up with a binary search.
 type versionSet struct {
-	// edges are the places where being affected starts or stops, in order and in
-	// turns, beginning with a start.
+	// edges are the places where being affected starts or stops. After finish they
+	// are in order and in turns, beginning with a start.
 	edges []edge
 	// unreadable are the listed versions that can't be compared.
 	unreadable map[string]bool
@@ -91,15 +187,15 @@ type versionSet struct {
 	unclear bool
 }
 
-func newVersionSet(ecosystem inventory.Ecosystem, a *datapb.Affected) versionSet {
-	var s versionSet
-	var edges []edge
+// add adds the versions that a lists. A report with too many for one record is
+// several, so there can be more than one a.
+func (s *versionSet) add(ecosystem inventory.Ecosystem, a *datapb.Affected) {
 	for _, r := range a.GetRanges() {
 		inRange, ok := rangeEdges(ecosystem, r)
 		if !ok {
 			s.unclear = true
 		}
-		edges = append(edges, inRange...)
+		s.edges = append(s.edges, inRange...)
 	}
 	for _, text := range a.GetVersions() {
 		v := newVersion(ecosystem, text)
@@ -110,14 +206,17 @@ func newVersionSet(ecosystem inventory.Ecosystem, a *datapb.Affected) versionSet
 			s.unreadable[text] = true
 			continue
 		}
-		edges = append(edges, edge{at: v.order, start: true}, edge{at: v.order, after: true})
+		s.edges = append(s.edges, edge{at: v.order, start: true}, edge{at: v.order, after: true})
 	}
-	s.edges = union(edges)
-	return s
+}
+
+// finish has to be called after the last add and before the first answer.
+func (s *versionSet) finish() {
+	s.edges = union(s.edges)
 }
 
 // answer returns what the source says about v.
-func (s versionSet) answer(v *version) answer {
+func (s *versionSet) answer(v *version) answer {
 	switch {
 	case s.unreadable[v.text]:
 		return affected
@@ -135,7 +234,7 @@ func (s versionSet) answer(v *version) answer {
 }
 
 // covers reports whether v, or the version it is a rebuild of, is in s.
-func (s versionSet) covers(v *version) bool {
+func (s *versionSet) covers(v *version) bool {
 	passed := sort.Search(len(s.edges), func(i int) bool {
 		return s.edges[i].compare(edge{at: v.order}) > 0
 	})
@@ -144,8 +243,8 @@ func (s versionSet) covers(v *version) bool {
 
 // edge is a place between versions where being affected starts or stops.
 type edge struct {
-	at    semantic.Version // nil for before every version
-	after bool             // just after at instead of just before it
+	at    order // nil for before every version
+	after bool  // just after at instead of just before it
 	start bool
 }
 
@@ -159,7 +258,7 @@ func (e edge) compare(f edge) int {
 	case f.at == nil:
 		return 1
 	}
-	return cmp.Or(order(e.at, f.at), falseFirst(e.after, f.after))
+	return cmp.Or(e.at.compare(f.at), falseFirst(e.after, f.after))
 }
 
 func falseFirst(a, b bool) int {

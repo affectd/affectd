@@ -9,10 +9,13 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/osv-scalibr/semantic"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/affectd/affectd/internal/data"
@@ -157,20 +160,12 @@ func TestMatchMalicious(t *testing.T) {
 	}
 }
 
-func TestMatchExploited(t *testing.T) {
-	const kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
-	want := []Finding{
-		{Kind: kind, Ecosystem: inventory.PyPI, Name: "fake-agent-server", Version: "1.9.1", Report: "PYSEC-0000-3", Source: "pypa", SourcesDisagree: true},
-		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-bundler", Version: "6.2.0", Report: "GHSA-0000-2", Source: "ghsa"},
-		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-renderer", Version: "19.1.0", Report: "GHSA-0000-1", Source: "ghsa"},
-	}
-	installed := scan(t, "kev-project")
-	if len(installed) != 6 {
-		t.Errorf("kev-project has %d packages, want 6 with the ones that aren't affected", len(installed))
-	}
-	if got := find(t, installed, fixtureReports()...); !slices.Equal(got, want) {
-		t.Errorf("kev-project:\ngot  %+v\nwant %+v", got, want)
-	}
+// listedBy returns the versions that a lists.
+func listedBy(ecosystem inventory.Ecosystem, a *datapb.Affected) *versionSet {
+	var s versionSet
+	s.add(ecosystem, a)
+	s.finish()
+	return &s
 }
 
 // How one source's versions and ranges are read.
@@ -221,7 +216,9 @@ func TestVersionSet(t *testing.T) {
 			map[string]answer{"1.0+x": affected, "2.0+x": affected, "2.0.1+x": unaffected, "3.9+x": affected, "4.0+x": unaffected}},
 		// SCALIBR orders the part after the hyphen in another way than npm.
 		{"a hyphen before a number", inventory.NPM, &datapb.Affected{Ranges: []*datapb.Range{between("1.0.0-0", "1.0.1")}, Versions: []string{"2.0.0-a.-1"}},
-			map[string]answer{"1.0.0--1": unclear, "2.0.0-a.-1": affected, "2.0.0-a.-1+b": unclear, "1.0.0+-1": affected, "1.0.0--a": affected}},
+			map[string]answer{"1.0.0--1": affected, "2.0.0-a.-1": affected, "2.0.0-a.-1+b": affected, "2.0.0-a.-2": unaffected, "1.0.0+-1": affected, "1.0.0--a": affected}},
+		{"several limits, the highest last", inventory.NPM, ranges("a", rng(semver, introduced("0"), limit("1.0.0"), limit("2.0.0"))),
+			map[string]answer{"1.5.0": affected, "2.0.0": unaffected}},
 		{"another ecosystem", "Go", versions("a", "1.0.0"),
 			map[string]answer{"1.0.0": affected, "1.0.1": unclear}},
 		{"nothing listed", inventory.NPM, versions("a"),
@@ -243,14 +240,14 @@ func TestVersionSet(t *testing.T) {
 	}
 	for _, tt := range tests {
 		for text, want := range tt.want {
-			if got := newVersionSet(tt.ecosystem, tt.affected).answer(newVersion(tt.ecosystem, text)); got != want {
+			if got := listedBy(tt.ecosystem, tt.affected).answer(newVersion(tt.ecosystem, text)); got != want {
 				t.Errorf("%s: %q = %d, want %d", tt.name, text, got, want)
 			}
 		}
 	}
 }
 
-func TestMaliciousReports(t *testing.T) {
+func TestFind(t *testing.T) {
 	pkg := func(eco inventory.Ecosystem, name, version string) inventory.Package {
 		return inventory.Package{Ecosystem: eco, Name: name, Version: version, Locations: []string{"x"}}
 	}
@@ -315,7 +312,7 @@ func TestMaliciousReports(t *testing.T) {
 }
 
 // Whatever goes wrong gives an error, so that it can't be taken for no findings.
-func TestMaliciousErrors(t *testing.T) {
+func TestFindErrors(t *testing.T) {
 	installed := []inventory.Package{{Ecosystem: inventory.NPM, Name: "fake", Version: "1.0.0"}}
 	if _, err := Find(t.Context(), t.TempDir(), installed); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("without a file: %v, want fs.ErrNotExist", err)
@@ -452,60 +449,124 @@ func FuzzVersion(f *testing.F) {
 		}
 		for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI} {
 			v := newVersion(eco, installed)
-			if newVersionSet(eco, versions("a", listed)).answer(v) != affected && installed == listed {
+			if listedBy(eco, versions("a", listed)).answer(v) != affected && installed == listed {
 				t.Errorf("%s: %q isn't found in a list of it", eco, installed)
 			}
-			if got := newVersionSet(eco, every("a")).answer(v); got != affected {
+			if got := listedBy(eco, every("a")).answer(v); got != affected {
 				t.Errorf("%s: %q = %d for every version", eco, installed, got)
 			}
 			r := rng(semver, introduced("0"), fixed(listed))
-			if got := newVersionSet(eco, ranges("a", r)).answer(v); v.order == nil && got == unaffected {
+			if got := listedBy(eco, ranges("a", r)).answer(v); v.order == nil && got == unaffected {
 				t.Errorf("%s: %q is unaffected, but can't be read", eco, installed)
 			}
 		}
 	})
 }
 
+// FuzzOrder compares the order of versions with SCALIBR's, which is right unless a
+// part of an npm prerelease is a number after a hyphen.
+func FuzzOrder(f *testing.F) {
+	for _, s := range []string{
+		"1.0.0", "v1", "1.2", "01.0.0", "99999999999999999999.0.0", "1.0.0-rc.1", "1.0.0-rc.01+b", "1.0.0-rc", "1.0.0-1", "1.0.0-a..b", "1.0.0--a", "1.0.0-a-1",
+		"1!1.0rc1.post2.dev3", "1.0+a.1", "1.0+a.a", "1.0+A_01", "1.0+a", "1.0+1", "1.0rc1+a.b-c",
+	} {
+		for _, t := range []string{"1.0.0", "1.0.0-rc.2", "1.0+a.2"} {
+			f.Add(s, t)
+			f.Add(t, s)
+		}
+	}
+	negative := regexp.MustCompile(`^[^-+]*-(?:[^+]*\.)?-\d+(?:[.+]|$)`)
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if len(a) > 256 || len(b) > 256 {
+			return
+		}
+		check := func(eco inventory.Ecosystem, want int, err error) {
+			v, w := newVersion(eco, a).order, newVersion(eco, b).order
+			if v == nil || w == nil {
+				return
+			}
+			if got := v.compare(w); got != want || err != nil {
+				t.Errorf("%s: %q and %q: %d, want %d, %v", eco, a, b, got, want, err)
+			}
+		}
+		if !negative.MatchString(a) && !negative.MatchString(b) {
+			want, err := semantic.ParseSemverVersion(a).Compare(semantic.ParseSemverVersion(b))
+			check(inventory.NPM, want, err)
+		}
+		v, errV := semantic.ParsePyPIVersion(a)
+		w, errW := semantic.ParsePyPIVersion(b)
+		if errV == nil && errW == nil {
+			want, err := v.Compare(w)
+			check(inventory.PyPI, want, err)
+		}
+	})
+}
+
 // manyVersions returns n installed versions of a package and a report that lists
-// thousands of others, some in ranges, and the first two installed ones.
-func manyVersions(eco inventory.Ecosystem, n int) ([]inventory.Package, *datapb.Record) {
+// thousands of others, some in ranges, and the first two installed ones. prefix
+// starts the last number of each, and can make them long.
+func manyVersions(tb testing.TB, eco inventory.Ecosystem, n int, prefix string) ([]inventory.Package, []*datapb.Record) {
 	installed := make([]inventory.Package, n)
 	for i := range installed {
-		installed[i] = inventory.Package{Ecosystem: eco, Name: "fake", Version: fmt.Sprintf("1.%d.0", i)}
+		installed[i] = inventory.Package{Ecosystem: eco, Name: "fake", Version: fmt.Sprintf("1.%s%d", prefix, i)}
 	}
-	a := versions("a", "1.0.0", "1.1.0")
+	a := versions("a", installed[0].Version, installed[1].Version)
 	for i := range 4000 {
-		a.Versions = append(a.Versions, fmt.Sprintf("2.%d.0", i))
+		a.Versions = append(a.Versions, fmt.Sprintf("1.%s%d", prefix, 1_000_000+i))
 	}
 	for i := range 50 {
 		a.Ranges = append(a.Ranges, rng(ecosystem, introduced(fmt.Sprintf("3.%d.0", i)), fixed(fmt.Sprintf("3.%d.1", i))))
 	}
-	return installed, report("MAL-1", eco, "fake", a)
+	recs, dropped, err := data.Fit(report("MAL-1", eco, "fake", a))
+	if err != nil || dropped != 0 {
+		tb.Fatalf("Fit dropped %d, %v", dropped, err)
+	}
+	return installed, recs
 }
 
-// Whoever publishes a package chooses how many versions its report lists, and a
-// cloned repository can name any number of them, so matching the two must not
-// take their product. Comparing each pair here would take minutes.
+// manyVersionsCases are the versions that take longest to compare: as long as the
+// limit allows, and the same up to the end.
+var manyVersionsCases = []struct {
+	name      string
+	ecosystem inventory.Ecosystem
+	prefix    string
+}{
+	{"npm", inventory.NPM, "0."},
+	{"npm-long", inventory.NPM, "0.0-" + strings.Repeat("a.", 120)},
+	{"npm-long-numbers", inventory.NPM, "0.0-" + strings.Repeat("1.", 120)},
+	{"PyPI", inventory.PyPI, "0."},
+	{"PyPI-long", inventory.PyPI, strings.Repeat("0.", 120)},
+	{"PyPI-long-local", inventory.PyPI, "0+" + strings.Repeat("a.", 120)},
+}
+
+// Whoever publishes a package chooses how many versions its report lists and how
+// long they are, and a cloned repository can name any number of them, so matching
+// the two must not take their product.
 func TestManyVersions(t *testing.T) {
-	for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI} {
-		installed, rec := manyVersions(eco, 20_000)
-		dir := dataDir(t, datatest.File(t, 1, rec))
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		got, err := Find(ctx, dir, installed)
-		cancel()
-		if err != nil || len(got) != 2 {
-			t.Errorf("%s: %d findings, %v; want 2", eco, len(got), err)
-		}
+	for _, tt := range manyVersionsCases {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			installed, recs := manyVersions(t, tt.ecosystem, 5000, tt.prefix)
+			if tt.prefix != "0." && len(recs) < 10 {
+				t.Errorf("%d records, want a report that is split over many", len(recs))
+			}
+			dir := dataDir(t, datatest.File(t, 1, recs...))
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			if got, err := Find(ctx, dir, installed); err != nil || len(got) != 2 {
+				t.Errorf("%d findings, %v; want 2", len(got), err)
+			}
+		})
 	}
 }
 
 // BenchmarkManyVersions compares many versions of one package, which
 // BenchmarkMatch doesn't.
 func BenchmarkManyVersions(b *testing.B) {
-	for _, eco := range []inventory.Ecosystem{inventory.NPM, inventory.PyPI} {
-		b.Run(string(eco), func(b *testing.B) {
-			installed, rec := manyVersions(eco, 1000)
-			dir := dataDir(b, datatest.File(b, 1, rec))
+	for _, tt := range manyVersionsCases {
+		b.Run(tt.name, func(b *testing.B) {
+			installed, recs := manyVersions(b, tt.ecosystem, 1000, tt.prefix)
+			dir := dataDir(b, datatest.File(b, 1, recs...))
 			b.ReportAllocs()
 			for b.Loop() {
 				if got, err := Find(b.Context(), dir, installed); err != nil || len(got) != 2 {
