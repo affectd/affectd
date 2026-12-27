@@ -41,7 +41,7 @@ var (
 func newVersion(ecosystem inventory.Ecosystem, text string) *version {
 	v := &version{text: text}
 	switch ecosystem {
-	case inventory.NPM:
+	case inventory.NPM, inventory.VSCode: // extensions have semantic versions too
 		if npmVersion.MatchString(text) {
 			v.order = newNPMOrder(text)
 		}

@@ -57,7 +57,7 @@ func Malicious(ctx context.Context, dir string, installed []inventory.Package) (
 		if r.GetKind() != datapb.Kind_KIND_MALICIOUS || r.GetWithdrawn() != 0 {
 			return nil
 		}
-		ecosystem := inventory.Ecosystem(r.GetEcosystem())
+		ecosystem := inventoryEcosystem(r.GetEcosystem())
 		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId()}
 		if reports[key] == nil {
 			reports[key] = &packageReport{}
@@ -104,8 +104,18 @@ func (i installedVersions) add(p inventory.Package) {
 
 // wanted reports whether a version of the package is installed.
 func (i installedVersions) wanted(ecosystem, name []byte) bool {
-	e := inventory.Ecosystem(ecosystem)
+	e := inventoryEcosystem(string(ecosystem))
 	return i[e][e.Normalize(string(name))] != nil
+}
+
+// inventoryEcosystem returns the inventory's name for a report's ecosystem. A
+// report tells the two registries of editor extensions apart, and an installed
+// extension doesn't, so a report about either one counts.
+func inventoryEcosystem(reported string) inventory.Ecosystem {
+	if reported == "VSCode:https://open-vsx.org" {
+		return inventory.VSCode
+	}
+	return inventory.Ecosystem(reported)
 }
 
 // reportKey is what the records of one report have in common. A report with too
