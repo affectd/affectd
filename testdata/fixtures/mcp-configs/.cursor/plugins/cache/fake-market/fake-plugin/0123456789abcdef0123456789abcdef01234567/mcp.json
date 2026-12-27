@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "plugin-search": {
+      "command": "npx",
+      "args": ["--no-install", "@fake-scope/search-server@1.2.3"],
+      "env": { "SEARCH_TOKEN": "FAKE-search-token-0000" }
+    }
+  }
+}
