@@ -22,3 +22,4 @@ To propose a change, copy `0000-template.md` to the next number, open a pull req
 | [0014](0014-coderabbit-advisory-review.md) | CodeRabbit reviews as an advisor, never a gate | Accepted |
 | [0015](0015-threat-data-format.md) | The threat-data file is a zstd stream of Protocol Buffers records | Accepted |
 | [0016](0016-our-own-npm-lockfile-readers.md) | Our own readers for npm's lockfiles | Proposed |
+| [0020](0020-campaign-pack-format.md) | Campaign packs are YAML files that only describe | Proposed |

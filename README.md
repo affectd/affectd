@@ -27,7 +27,7 @@ After each attack, developers had to work out by hand whether they were affected
 | Packages | Lockfiles and installed packages in each project, global installs and package caches |
 | Editor extensions | VS Code, Cursor, VSCodium and Windsurf |
 | MCP servers | Servers configured for Claude, Cursor, VS Code, Windsurf, Codex and other AI tools |
-| Attack traces | Files, startup items, workflows and repositories that known campaigns leave behind |
+| Attack traces | Files, startup items and workflows that known campaigns leave behind |
 | Credentials | Where tokens and keys are stored, so it can tell you what to rotate. It records locations and never reads the values |
 
 ## How it works
@@ -36,7 +36,7 @@ affectd reads package manifests, extension folders and MCP configuration files, 
 
 Threat data comes as a single file, built every hour by a public GitHub Actions workflow and signed with [Sigstore](https://www.sigstore.dev). affectd downloads it, checks the signature, and matches locally. Your inventory never leaves your machine, and affectd has no servers and no telemetry.
 
-When a match comes from a known campaign, affectd also checks for that campaign's traces, such as a startup item or a rogue GitHub workflow. Each finding comes with ordered steps. The order matters: some attacks plant a process that wipes your home folder when it sees a stolen token revoked, so that process has to go before the token does.
+affectd also checks for the traces of known campaigns, such as a startup item or a rogue GitHub workflow, because some stay after the package is gone. Each finding comes with ordered steps. The order matters: some attacks plant a process that wipes your home folder when it sees a stolen token revoked, so that process has to go before the token does.
 
 Detection is exact matching against published data. An optional AI assistant can explain a finding in plain language, but it can't decide that something is safe or hide a finding.
 

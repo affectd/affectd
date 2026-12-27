@@ -10,7 +10,10 @@ tool (
 	golang.org/x/vuln/cmd/govulncheck
 )
 
-require github.com/google/osv-scalibr v0.5.4
+require (
+	github.com/google/osv-scalibr v0.5.4
+	go.yaml.in/yaml/v3 v3.0.5
+)
 
 require (
 	deps.dev/util/maven v0.0.0-20261124225914-319c5d33029f // indirect
@@ -72,7 +75,6 @@ require (
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
-	go.yaml.in/yaml/v3 v3.0.5 // indirect
 	golang.org/x/mod v0.44.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/perf v0.0.0-20261009192801-be2c69fb417e // indirect
