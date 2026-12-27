@@ -1,0 +1,6 @@
+{
+  "name": "remote-only",
+  "publisher": "fakepub",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.90.0" }
+}
