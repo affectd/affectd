@@ -78,7 +78,7 @@ This adds a `Signed-off-by:` line with your name and email. If you forgot, fix t
 
 ## Campaign packs
 
-A campaign pack describes one real attack: the packages involved and the traces it leaves behind, such as files, startup items or workflows. Each pack needs:
+A campaign pack describes one real attack: the traces it leaves behind, such as files, startup items or workflows, and how to respond. [campaigns/README.md](campaigns/README.md) documents the format. Each pack needs:
 
 - at least one primary source, such as the advisory or the security researchers' write-up
 - a replay fixture that recreates the attack's traces on a fake machine, using made-up file contents
