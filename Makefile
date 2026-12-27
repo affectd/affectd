@@ -77,6 +77,10 @@ mutation:
 	  $(GO) tool gremlins unleash ./$$p; \
 	done
 
+# buf runs at a pinned version through `go run`, so nobody installs it and the
+# module checksum database verifies what runs.
+BUF := $(GO) run github.com/bufbuild/buf/cmd/buf@v1.75.0
+
 proto:
-	buf lint
-	buf generate
+	$(BUF) lint
+	$(BUF) generate

@@ -78,7 +78,7 @@
       "depends_on": [
         "F01-skeleton"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F09-match-malicious",
