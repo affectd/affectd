@@ -485,7 +485,11 @@ func TestMCPPrograms(t *testing.T) {
 		{strings.Repeat("a", maxMCPValueSize+1), "…"},
 	}
 	for _, tt := range tests {
-		if got := strings.Join(mcpPrograms(tt.command), " or "); got != tt.want {
+		var programs []string
+		for _, line := range mcpPrograms(tt.command) {
+			programs = append(programs, line.program)
+		}
+		if got := strings.Join(programs, " or "); got != tt.want {
 			t.Errorf("mcpPrograms(%q) = %q, want %q", tt.command, got, tt.want)
 		}
 	}

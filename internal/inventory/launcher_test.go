@@ -2,6 +2,8 @@ package inventory
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -54,12 +56,22 @@ func TestLaunchedPackage(t *testing.T) {
 		{"npx", "-c|server-files", unknownNPM},
 		// npx goes on reading options after this one's next argument.
 		{"npx", "--no|server-files|--yes|--package=other", unknownNPM},
-		// The program to run can be from the system or the project, whatever the
-		// package is called.
-		{"npx", "-p|server-files@1.0.0|server-files", unknownNPM},
-		{"npx", "-y|--package=@types/node|--|node|./x.js", unknownNPM},
+		// This package is downloaded, though the program can be from the system or
+		// the project.
+		{"npx", "-p|server-files@1.0.0|server-files", npm("server-files", "1.0.0")},
+		{"npx", "-y|--package=@types/node|--|node|./x.js", npm("@types/node", "")},
+		{"npx", "--package|server-files", npm("server-files", "")},
+		{"npx", "-p|server-files|other@1.0.0|-p|x", npm("server-files", "")},
+		{"npx", "-p|./server-files|server-files", unknownNPM},
+		{"npx", "-p|FAKE-npm-token-0000|server-files", unknownNPM},
+		{"npx", "--package=|server-files", unknownNPM},
+		{"npx", "-p|--package=a|server-files", unknownNPM},
+		// Another option could change where it is from. A variable can be one.
+		{"npx", "-p|server-files|--registry=https://a.example|x", unknownNPM},
 		{"npx", "-p|server-files|${X:---package=other}|server-files", unknownNPM},
-		{"npx", "-p|a|-p|b|a", unknownNPM},
+		{"npx", "-p|server-files||x", unknownNPM},
+		{"npx", "-p|server-files|%X%|x", unknownNPM},
+		{"npx", "-p|server-files|-p|" + leftOut, unknownNPM}, // so there can be more options
 		{"npx", "-p", unknownNPM},
 		{"npx", "server-files@npm:other@1.0.0", unknownNPM},
 		{"npx", "user/repository", unknownNPM},
@@ -122,7 +134,11 @@ func TestLaunchedPackage(t *testing.T) {
 		{"uvx", "python-files", pypi("python-files", "")},
 		{"uvx", "server-files@main", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--with|other|server-files", MCPPackage{Ecosystem: PyPI}},
-		{"uvx", "--from|server-files|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"uvx", "--from|server-files|server-files", pypi("server-files", "")},
+		{"uvx", "-p|3.12|--from=Server_Files==1.0|x", MCPPackage{Ecosystem: PyPI}},
+		{"uvx", "-p|3.12|--from=server_files[cli]==1.0|python|x.py", pypi("server-files", "1.0")},
+		{"uvx", "--from|git+https://a.example/x|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"uvx", "--from|server-files|--with|other|x", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--python|./tools/python|server-files", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "--python=${PYTHON}|server-files", MCPPackage{Ecosystem: PyPI}},
 		{"uvx", "git+https://a.example/x@1.0", MCPPackage{Ecosystem: PyPI}},
@@ -198,6 +214,83 @@ func TestLaunchedPackage(t *testing.T) {
 		{"cmd", "/c|", MCPPackage{}},
 		{"cmd", "/c|node|C:/npx/server.js", MCPPackage{}},
 
+		{"cmd", "/c|npx|-p|server-files@1.0.0|x", npm("server-files", "1.0.0")},
+		{"cmd", "/c|npx|-p|server-files|-y --package=other", unknownNPM},
+
+		// These run a package too, but which one isn't looked for.
+		{"bunx", "server-files", unknownNPM},
+		{`C:\Users\me\.bun\bin\bunx.EXE`, "", unknownNPM},
+		{"bun", "x|server-files", unknownNPM},
+		{"npm", "exec|server-files", unknownNPM},
+		{"npm", "x|--|server-files", unknownNPM},
+		{"npm", "exe|server-files", unknownNPM}, // npm completes it
+		{"./npm", "exec|server-files", unknownNPM},
+		{"uv", "tool|run|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "tool|uvx|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|npm|exec|server-files", unknownNPM},
+		{"cmd", "/c|npm.cmd exec server-files", unknownNPM},
+		{"cmd", "/c|bunx|server-files", unknownNPM},
+		{"cmd", "/c|uv|tool|run|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"cmd", `/c|npm|--prefix|C:\a b|exec|server-files`, unknownNPM},
+		{"cmd", `/c|npm|--prefix|C:\a (b)|exec|server-files`, unknownNPM},
+		{"cmd", "/d|/s|/c|cd x && npm exec server-files", unknownNPM},
+		// cmd can get these with quotes around the words or without.
+		{"cmd", "/c|npm|exec server-files", unknownNPM},
+		{"cmd", "/c|npm|-y exec server-files", unknownNPM},
+		{"cmd", "/c|npm  exec server-files", unknownNPM},
+		{"cmd", `/c|npm|--prefix=C:\Program Files\x|exec|server-files`, unknownNPM},
+		{"cmd", `/c|uv|--directory=C:\Program Files\x|tool|run|server-files`, MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|npm|${COMMAND:-exec}|server-files", unknownNPM},
+		{"cmd", "/c|npm|%COMMAND%|server-files", unknownNPM},
+		{"cmd", "/c|npm|" + strings.Repeat("-s|", maxMCPArgs) + leftOut, unknownNPM},
+		{"cmd", "/c|uv|tool run server-files", MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|npm|-s|" + strings.Repeat("-s ", maxMCPArgs) + "exec server-files", unknownNPM},
+		// An option can come before the command, and may have a value.
+		{"npm", "--yes|exec|server-files", unknownNPM},
+		{"npm", "--prefix|/x|-s|exec|server-files", unknownNPM},
+		{"npm", "--prefix=/x|exec|server-files", unknownNPM},
+		{"npm", "--prefix|exec|exec|server-files", unknownNPM},
+		{"npm", "--|exec|server-files", unknownNPM},
+		// --yes takes no value, so npm goes on with it as the next argument.
+		{"npm", "--yes=exec|server-files", unknownNPM},
+		{"uv", "--directory|/x|tool|-q|run|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "--directory|tool|tool|run|server-files", MCPPackage{Ecosystem: PyPI}},
+		// "run" can be the value or the command.
+		{"npm", "--yes|run|exec", unknownNPM},
+		// The command can be in a variable, or after the arguments that are read.
+		{"npm", "${COMMAND:-exec}|server-files", unknownNPM},
+		{"npm", "${A:-${B:-exec}}|server-files", unknownNPM},
+		{"npm", "e${X:-xec}|server-files", unknownNPM},
+		{"uv", "tool${X}|run|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"npm", strings.Repeat("-s|", maxMCPArgs) + leftOut, unknownNPM},
+		// These don't run a package from the registry.
+		{"npm", "", MCPPackage{}},
+		{"npm", "start", MCPPackage{}},
+		{"npm", "run|exec", MCPPackage{}},
+		{"npm", "run|--silent|exec", MCPPackage{}},
+		{"npm", "--|run|exec", MCPPackage{}},
+		{"npm", "--prefix|${CLAUDE_PLUGIN_ROOT}|run|exec", MCPPackage{}},
+		{"npm", "--prefix=/x|run|exec", MCPPackage{}},
+		{"npm", "explore|x", MCPPackage{}},
+		{"npm", "--yes", MCPPackage{}},
+		{"bun", "run|x", MCPPackage{}},
+		{"bun", "x.js", MCPPackage{}},
+		{"bun", "${CLAUDE_PLUGIN_ROOT}/x", MCPPackage{}},
+		{"uv", "run|server.py", MCPPackage{}},
+		{"uv", "--directory|/x|run|tool|run", MCPPackage{}},
+		{"uv", "--directory=tool|run|server.py", MCPPackage{}},
+		{"bun", "--cwd=x|run|dev", MCPPackage{}},
+		{"uv", "tool|install|run", MCPPackage{}},
+		{"uv", "tool", MCPPackage{}},
+		{"cmd", "/c|npm|run|exec", MCPPackage{}},
+		{"cmd", "/c|npm|run|a exec", MCPPackage{}},
+		{"cmd", "/c|npm|run a|exec", MCPPackage{}},
+		{"cmd", "/c|npm run start", MCPPackage{}},
+		{"cmd", "/c|npm|run start", MCPPackage{}},
+		{"cmd", "/c|npm|--prefix|${CLAUDE_PLUGIN_ROOT}|start", MCPPackage{}},
+		{"cmd", `/c|cd C:\x && npm start`, MCPPackage{}},
+		{"cmd", "/c|uv|run|server.py", MCPPackage{}},
+
 		{"node", "npx|server-files", MCPPackage{}},
 		{"npx-server", "server-files", MCPPackage{}},
 		{"${NPX}", "server-files", MCPPackage{}},
@@ -209,8 +302,33 @@ func TestLaunchedPackage(t *testing.T) {
 		if tt.args != "" {
 			args = strings.Split(tt.args, "|")
 		}
-		if got := launchedPackage(tt.program, args); got != tt.want {
-			t.Errorf("launchedPackage(%q, %q) = %+v, want %+v", tt.program, args, got, tt.want)
+		if got := launchedPackages(tt.program, args, true); !slices.Equal(got, []MCPPackage{tt.want}) {
+			t.Errorf("launchedPackages(%q, %q) = %+v, want only %+v", tt.program, args, got, tt.want)
+		}
+	}
+}
+
+// Each package that --package or --from names is downloaded.
+func TestLaunchedPackagesSeveral(t *testing.T) {
+	a, b := MCPPackage{NPM, "a", ""}, MCPPackage{NPM, "b", "1.0.0"}
+	tests := []struct {
+		program, args string
+		want          []MCPPackage
+	}{
+		{"npx", "-p|a|-p|b@1.0.0|a", []MCPPackage{a, b}},
+		{"npx", "-y|--package=a|-q|--package|b@1.0.0|--|c", []MCPPackage{a, b}},
+		{"cmd", "/c|npx|-p|a|-p|b@1.0.0|a", []MCPPackage{a, b}},
+		{"uvx", "--from|a|--from|b|a", []MCPPackage{{PyPI, "a", ""}, {PyPI, "b", ""}}},
+		// One that can't be told doesn't hide the others.
+		{"npx", "-p|a|-p|github:x/y|-p|b@1.0.0|a", []MCPPackage{a, unknownNPM, b}},
+		{"npx", "-p|a|-p|" + strings.Repeat("a", 300) + "|a", []MCPPackage{a, unknownNPM}},
+		// This makes it unclear where all of them are from.
+		{"npx", "-p|a|-p|b|--registry|https://a.example|a", []MCPPackage{unknownNPM}},
+		{"npx", "-p|a|-p", []MCPPackage{unknownNPM}},
+	}
+	for _, tt := range tests {
+		if got := launchedPackages(tt.program, strings.Split(tt.args, "|"), true); !slices.Equal(got, tt.want) {
+			t.Errorf("launchedPackages(%q, %q) = %+v, want %+v", tt.program, tt.args, got, tt.want)
 		}
 	}
 }
@@ -247,14 +365,22 @@ func TestInventoryMCPPackage(t *testing.T) {
 		{"folder", `"cwd":"/x","command":"npx","args":["server-files@1.0.0"]`, unknownNPM, nil},
 		{"file with the environment", `"command":"npx","args":["server-files@1.0.0"],"envFile":".env"`, unknownNPM, nil},
 		{"prototype", `"command":"npx","args":["server-files@1.0.0"],"__proto__":{"env":{"PATH":"x"}}`, unknownNPM, ErrIncomplete},
+		// Which launcher it is can still be told.
+		{"folder for cmd", `"cwd":"C:/x","command":"cmd","args":["/c","npx","server-files@1.0.0"]`, unknownNPM, nil},
+		{"environment for cmd", `"command":"cmd","args":["/c","npx","server-files@1.0.0"],"env":{"PATH":"x"}`, unknownNPM, nil},
+		{"folder for cmd with another program", `"cwd":"C:/x","command":"cmd","args":["/c","node","x.js"]`, MCPPackage{}, nil},
+		{"folder for npm", `"cwd":"/x","command":"npm","args":["exec","server-files"]`, unknownNPM, nil},
+		{"folder for npm with another command", `"cwd":"/x","command":"npm","args":["start"]`, MCPPackage{}, nil},
 		{"longer than a variable's name", `"command":"npx","args":["server-files@1.0.0"],"env":{"PATH_TO_FILES":"x"}`, files, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			res := scanFile(t, file, `{"mcpServers":{"s":{`+tt.server+`}}}`)
 			command := "npx"
-			if strings.Contains(tt.server, `"cmd"`) {
-				command = "cmd"
+			for _, other := range []string{"cmd", "npm"} {
+				if strings.Contains(tt.server, `"command":"`+other+`"`) {
+					command = other
+				}
 			}
 			assertServers(t, res.MCPServers, []MCPServer{{Name: "s", Command: command, Package: tt.want, Source: file}})
 			assertOneError(t, res, file, tt.wantErr)
@@ -269,6 +395,103 @@ func TestInventoryMCPPackage(t *testing.T) {
 		{Name: "s", Command: "${BIN}", Source: file},
 		{Name: "s", Command: "npx", Package: files, Source: file},
 	})
+}
+
+// A server is listed once for each package, and what is cut short is still read.
+func TestInventoryMCPSeveralPackages(t *testing.T) {
+	const file = ".cursor/mcp.json"
+	server := func(name, version string) MCPServer {
+		return MCPServer{Name: "s", Command: "npx", Package: MCPPackage{NPM, name, version}, Source: file}
+	}
+	res := scanFile(t, file, `{"mcpServers":{"s":{"command":"npx","args":["-p","b@1.0.0","-p","a","-p","a","-p","./c","a"]}}}`)
+	assertServers(t, res.MCPServers, []MCPServer{server("", ""), server("a", ""), server("b", "1.0.0")})
+	assertOneError(t, res, file, nil)
+
+	res = scanFile(t, file, `{"mcpServers":{"s":{"command":"npm","args":["exec","server-files"`)
+	assertServers(t, res.MCPServers, []MCPServer{{Name: "s", Command: "npm", Package: unknownNPM, Source: file}})
+	assertOneError(t, res, file, ErrUnparsable)
+}
+
+// The command can be a whole command line. Its package is never known then, but
+// that it runs one is.
+func TestInventoryMCPCommandLine(t *testing.T) {
+	const file = ".cursor/mcp.json"
+	tests := []struct {
+		command, args string
+		want          string // the last one, if there are two ways to read it
+		pkg           MCPPackage
+	}{
+		{"npx -y server-files", "", "npx…", unknownNPM},
+		{"npm exec server-files", "", "npm…", unknownNPM},
+		{"npm --yes", `"exec","server-files"`, "npm…", unknownNPM},
+		{"'C:/Program Files/nodejs/npm.cmd' exec server-files", "", "C:/Program Files/nodejs/npm.cmd…", unknownNPM},
+		{"npm --prefix 'C:/a b' exec server-files", "", "npm…", unknownNPM},
+		{"npm 'exec' server-files", "", "npm…", unknownNPM},
+		{"${NPM:-npm} exec server-files", "", "npm…", unknownNPM},
+		{"${NPM:-npm exec} server-files", "", "npm…", unknownNPM},
+		{"${UV:-uv} tool run server-files", "", "uv…", MCPPackage{Ecosystem: PyPI}},
+		{"npm" + strings.Repeat(" -s", maxMCPArgs+1) + " exec server-files", "", "npm…", unknownNPM},
+		{"${NPM:-npm} --yes", `"exec","server-files"`, "npm…", unknownNPM},
+		{"${npm:-npm exec server-files}", "", "npm…", unknownNPM},
+		{"C:/${X:-x}/npm.cmd exec server-files", "", "C:/${X}/npm.cmd…", unknownNPM},
+		{"uv tool run server-files", "", "uv…", MCPPackage{Ecosystem: PyPI}},
+		{"cmd /c npx server-files", "", "cmd…", unknownNPM},
+		// The space can be in the name of a folder.
+		{"C:/Users/John Smith/.bun/bin/bunx.exe", `"server-files"`, "C:/Users/John…", unknownNPM},
+		{"C:/Users/John Smith/npx.cmd", `"-y","server-files"`, "C:/Users/John…", unknownNPM},
+		{"'C:/Users/John Smith/uv.exe'", `"tool","run","server-files"`, "C:/Users/John…", MCPPackage{Ecosystem: PyPI}},
+		{"C:/Users/John Smith/npm.cmd", `"start"`, "C:/Users/John…", MCPPackage{}},
+		{"npm run exec", "", "npm…", MCPPackage{}},
+		{"uv run server.py", "", "uv…", MCPPackage{}},
+		{"cmd /c node x.js", "", "cmd…", MCPPackage{}},
+	}
+	for _, tt := range tests {
+		res := scanFile(t, file, `{"mcpServers":{"s":{"command":"`+tt.command+`","args":[`+tt.args+`]}}}`)
+		want := []MCPServer{{Name: "s", Command: tt.want, Package: tt.pkg, Source: file}}
+		if variable, after, ok := strings.Cut(tt.command, ":-"); ok && strings.HasPrefix(variable, "$") {
+			variable += "}"
+			if !strings.HasSuffix(after, "}") {
+				variable += leftOut
+			}
+			want = slices.Insert(want, 0, MCPServer{Name: "s", Command: variable, Source: file})
+		}
+		assertServers(t, res.MCPServers, want)
+		assertOneError(t, res, file, nil)
+	}
+}
+
+// Each of a server's packages counts as a server, and its name and command as
+// text, or a small file could give millions of long entries.
+func TestParseMCPConfigTooManyPackages(t *testing.T) {
+	const config = `{"mcpServers":{"name":{"command":"npx","args":["-p","a","-p","b","-p","c"]},"x":{"command":"y"}}}`
+	server := func(pkg string) MCPServer {
+		return MCPServer{Name: "name", Command: "npx", Package: MCPPackage{NPM, pkg, ""}}
+	}
+	all := []MCPServer{server("a"), server("b"), server("c"), {Name: "x", Command: "y"}}
+	// The arguments have 9 bytes, "name" and "npx" have 7 for each package, and
+	// "x" and "y" have 2.
+	for _, tt := range []struct {
+		limits  mcpLimits
+		want    []MCPServer
+		wantErr error
+	}{
+		{mcpLimits{servers: 4, text: 32}, all, nil},
+		{mcpLimits{servers: 3, text: 32}, all[:3], ErrIncomplete},
+		{mcpLimits{servers: 2, text: 32}, all[:2], ErrIncomplete},
+		{mcpLimits{servers: 1, text: 32}, all[:1], ErrIncomplete},
+		{mcpLimits{servers: 4, text: 29}, all[:2], ErrIncomplete},
+		{mcpLimits{servers: 4, text: 22}, all[:1], ErrIncomplete},
+	} {
+		limits := tt.limits
+		servers, err := parseMCPConfig(t.Context(), []byte(config), "mcp.json", &limits)
+		assertServers(t, servers, tt.want)
+		if !errors.Is(err, tt.wantErr) {
+			t.Errorf("with %+v: got error %v, want %v", tt.limits, err, tt.wantErr)
+		}
+		if err == nil && limits != (mcpLimits{}) {
+			t.Errorf("%+v is left, want nothing", limits)
+		}
+	}
 }
 
 // Some variables change which launcher runs, or what it does.
@@ -307,6 +530,9 @@ func FuzzLaunchedPackage(f *testing.F) {
 		{"uvx", `["--python","3.12","server-files[x]==1.0"]`},
 		{"docker", `["run","-e","KEY=x","ghcr.io/a/b:1@` + testDigest + `"]`},
 		{"cmd", `["/c","npx -y @a/b"]`},
+		{"npx", `["-p","a@1.0.0","--package=@b/c","--","node"]`},
+		{"uvx", `["--from","a[x]==1.0","b"]`},
+		{"npm", `["--prefix","/x","exec","a"]`},
 	} {
 		f.Add(seed[0], seed[1])
 	}
@@ -315,16 +541,26 @@ func FuzzLaunchedPackage(f *testing.F) {
 		if json.Unmarshal([]byte(list), &args) != nil {
 			return
 		}
-		got := launchedPackage(program, args)
-		if got.Name == "" && got.Version != "" || got.Ecosystem == "" && got.Name != "" {
-			t.Errorf("%+v has a part without the one that it needs", got)
+		got := launchedPackages(program, args, true)
+		if len(got) == 0 || len(got) > max(1, len(args)) {
+			t.Errorf("got %d packages from %d arguments", len(got), len(args))
 		}
-		if out := got.Name + got.Version; out != strings.ToLower(out) || strings.ContainsAny(out, " \t\r\n=\\\"'$%&|<>()[]{},;?#…") {
-			t.Errorf("%+q isn't only a name and a version", got)
-		}
-		// PyPI's names are normalised, so only the others are found as they are.
-		if joined := strings.Join(args, "\n"); got.Ecosystem != PyPI && !strings.Contains(joined, got.Name) {
-			t.Errorf("%q isn't in the arguments %q", got.Name, args)
+		for _, pkg := range got {
+			assertOnlyPackage(t, pkg, args)
 		}
 	})
+}
+
+func assertOnlyPackage(t *testing.T, got MCPPackage, args []string) {
+	t.Helper()
+	if got.Name == "" && got.Version != "" || got.Ecosystem == "" && got.Name != "" {
+		t.Errorf("%+v has a part without the one that it needs", got)
+	}
+	if out := got.Name + got.Version; out != strings.ToLower(out) || strings.ContainsAny(out, " \t\r\n=\\\"'$%&|<>()[]{},;?#…") {
+		t.Errorf("%+q isn't only a name and a version", got)
+	}
+	// PyPI's names are normalised, so only the others are found as they are.
+	if joined := strings.Join(args, "\n"); got.Ecosystem != PyPI && !strings.Contains(joined, got.Name) {
+		t.Errorf("%q isn't in the arguments %q", got.Name, args)
+	}
 }
