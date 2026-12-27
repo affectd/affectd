@@ -1,6 +1,6 @@
 # How affectd uses Claude Code
 
-This setup follows Anthropic's Claude Code documentation and two 2026 studies of repository instruction files. Its guiding constraint: Claude's context window fills up fast and performance drops as it fills, so every line that loads must earn its place.
+This setup follows Anthropic's Claude Code documentation and two 2026 studies of repository instruction files. Its guiding constraint: every line that loads takes some of Claude's attention on every task, so instructions hold only what Claude can't work out from the repository.
 
 ## Who writes the code
 
@@ -17,7 +17,7 @@ Anthropic's June 2026 study of about 400,000 Claude Code sessions found verifica
 | Strong tests | Fuzz tests for parsers; weekly mutation testing on critical packages | 100% line coverage can still mean a 4% mutation score (MutGen, 2025); Meta found mutation-guided tests that coverage would have discarded (ACH, FSE 2025) |
 | Safe | `.golangci.yml` enforces CLAUDE.md rules in code (network, processes, file reads, panics) plus `gosec`; `govulncheck`; two fresh-context reviews | About a quarter of security-sensitive tasks still fail even for the best 2026 models (Veracode, October 2026) |
 | Fast | Benchmarks with `b.ReportAllocs()`; `benchstat` comparison on every pull request; budgets in `.claude/rules/matching.md` | Correct AI code averaged 3.12 times slower than the best human solutions, and correctness didn't predict efficiency (EffiBench, NeurIPS 2024) |
-| Clean and simple | Smallest change that works; the `/code-review` pass flags unneeded complexity | Current models tend to over-engineer when not told otherwise (Anthropic prompting guide) |
+| Clean and simple | Simplest complete solution; the `/code-review` pass flags unneeded complexity | Current models tend to over-engineer when not told otherwise (Anthropic prompting guide) |
 
 ## Judging Claude's output
 
@@ -27,36 +27,37 @@ Accept work on evidence, never because it is the first draft, or the fifth.
 - Don't iterate blindly either. Asking for repeated "improvements" without human review increased critical vulnerabilities by 37.6% after five rounds (IEEE ISTAS 2025). Iterate on a specific finding (a failing test, a reviewer's must-fix, a benchmark miss), never "make it better".
 - Own the plan. Anthropic's 2026 study of about 400,000 sessions found expertise was the strongest predictor of verified success. Approve plans and decisions that are hard to reverse yourself; that is where your judgement matters most.
 - Restart rather than argue. After two failed corrections on the same problem, run `/clear` and start again with a better prompt that includes what you learned. Errors left in context make further errors more likely.
-- Keep the default effort (medium) for implementation, which on Claude Opus 5.5 matches or beats the previous model at high. Raise it to high for planning core designs such as the data format, the local API, the matcher and concurrency. Anthropic advises reserving the highest levels for work where you have measured a gain.
+- Keep the default effort (medium) for implementation, which is the default for Claude Opus 5.6 and where Anthropic advises starting. Raise it to high for planning core designs such as the data format, the local API, the matcher and concurrency. The `security-reviewer` always runs at high, because its findings depend on cases that are easy to overlook. Anthropic advises saving `max` for hard problems, since it tends to overthink ordinary ones.
 
-## Context: when to compact or start fresh
+## Context: when to start fresh
 
-Claude's performance drops as the context window fills (Claude Code best practices). The status line shows Claude Code's own `used_percentage` with advice, and a hook tells Claude once each time context passes 60%, 75% and 85%, so it can advise you at a natural break instead of mid-step. The thresholds are judgement calls, not measured cut-offs; adjust them if they fire too early or late.
+Current models have a 1M-token context window and Claude Code compacts it automatically, so running out is rare. A focused session still gives better answers and costs less. The status line shows how full the context is, and a hook tells Claude once each time it passes 60%, 75% and 85%, so it can advise you at a natural break. The thresholds are judgement calls, not measured cut-offs.
 
 | Situation | Do |
 | --- | --- |
-| The same feature continues and the plan still matters | `/compact`, telling it what to keep (the plan, failing tests, decisions) |
-| The feature is finished, or you're switching tasks | Commit, update `docs/roadmap/v0.1.json`, start a fresh session |
-| Two failed corrections, or the approach went wrong | Fresh session with a better prompt; errors left in context make more errors likely |
+| The same feature continues, or the conversation holds findings saved nowhere else | Keep going, or run `/compact` and say what to keep |
+| The feature is finished, or you're switching tasks | Commit, update `docs/roadmap/v0.1.json`, then `/clear` |
+| Two failed corrections, or the approach went wrong | `/clear`, then a better prompt that includes what you learned |
 
-Fresh sessions lose nothing important here: the plan lives in the feature list and the work in git, and Anthropic notes current Claude models are very good at rediscovering state from the file system.
+Fresh sessions lose nothing important here: the plan lives in the feature list and the work in git.
 
 ## Getting the best plan the first time
 
-When you ask "is there a faster way?" and Claude finds one, you are adding the variety of ideas it lacked. PlanSearch (ICLR 2025) found that models keep producing similar ideas, that whether code succeeds is largely decided by the plan behind it, and that exploring genuinely different plans before coding lifted Claude 3.5 Sonnet from 41.4% to 77% on LiveCodeBench. So CLAUDE.md and `/feature` require comparing two or three different approaches on correctness, speed, memory, simplicity and security before writing code, and listing the edge cases first so nothing is left out. Comparing plans is cheap; repeatedly rewriting finished code is costly and can degrade security. For core designs, also raise effort to high, as Anthropic advises when reasoning looks shallow.
+When you ask "is there a faster way?" and Claude finds one, you are adding the variety of ideas it lacked. PlanSearch (ICLR 2025) found that models keep producing similar ideas, that whether code succeeds is largely decided by the plan behind it, and that exploring genuinely different plans before coding lifted Claude 3.5 Sonnet from 41.4% to 77% on LiveCodeBench. Current models plan well without being told, so `AGENTS.md` and `/feature` ask for a comparison only where there is a real design choice, such as an algorithm, a format or a trust boundary, and for the edge cases to be listed before writing code that reads untrusted input. Comparing plans is cheap; repeatedly rewriting finished code is costly and can degrade security. For core designs, also raise effort to high, as Anthropic advises when reasoning looks shallow.
+
+Plans are also only as good as the facts behind them. Claude can answer from training knowledge that is out of date, so `AGENTS.md` names what must be looked up and asks for the source. It isn't an "always search" rule: Anthropic found with Claude Haiku 5.5 that such a rule added needless searches without improving the answers.
 
 ## Balancing "too much" against "too little"
 
 | Risk | What guards against it |
 | --- | --- |
-| Over-engineering | Named anti-patterns in CLAUDE.md; `quality-reviewer` simplicity check; linters for duplication and complexity; reviewers report only problems with a concrete cost; one review round |
+| Over-engineering | Named anti-patterns in `AGENTS.md`; `quality-reviewer` simplicity check; linters for duplication and complexity; reviewers report only problems with a concrete cost; one review round |
 | Shortcuts and incomplete work | "Finish the whole task" rule; `godox` rejects TODO and FIXME; acceptance tests; Stop hook; test-integrity check; `quality-reviewer` completeness check |
 | Wrong approach chosen | Plan mode for multi-package changes; options with trade-offs for hard-to-reverse choices; your approval |
-| Stopping because a session is long | Context is compacted automatically, the feature list records progress, and CLAUDE.md says to continue rather than rush |
 
 ## Design principles: named patterns, not acronyms
 
-KISS, YAGNI and DRY are in CLAUDE.md as the specific patterns they rule out, not as acronyms. Three findings drove this:
+KISS, YAGNI and DRY are in `AGENTS.md` as the specific patterns they rule out, not as acronyms. Three findings drove this:
 
 - Vague aspirations such as "keep it simple" add nothing: the model already believes it is doing that. Anthropic's guidance on over-engineering lists concrete rules instead, such as not creating helpers for one-time operations.
 - Claude Opus 5.5 responds well to instructions that name specific patterns to avoid, while a general instruction mostly swaps one default for another (Anthropic, Prompting Claude Opus 5.5).
@@ -64,7 +65,7 @@ KISS, YAGNI and DRY are in CLAUDE.md as the specific patterns they rule out, not
 
 Duplication gets special attention: across 211 million changed lines, GitClear found refactored code fell from 24.8% to 9.5% of changes between 2021 and 2024 while copy-pasted code rose, with an eightfold rise in duplicated blocks in 2024.
 
-The same named patterns appear in CLAUDE.md, in the `quality-reviewer`, and, where they can be measured, in `.golangci.yml` (`dupl`, `gocognit`, `gocritic`, `revive`, `unparam`, `perfsprint`). The writer and the reviewer apply one standard, and the linter enforces the measurable part.
+The named patterns are in `AGENTS.md`, which the `quality-reviewer` checks against, and, where they can be measured, in `.golangci.yml` (`dupl`, `gocognit`, `gocritic`, `revive`, `unparam`, `perfsprint`). The writer and the reviewer apply one standard, and the linter enforces the measurable part.
 
 ## OpenSSF quality checks
 
@@ -116,7 +117,8 @@ Never commit an unedited `/init` draft. A 2026 ETH Zurich study found that LLM-g
 - Say what to do, plainly, and explain why. Current Claude models follow instructions closely, so "CRITICAL" and "YOU MUST" cause over-triggering rather than better compliance.
 - Every line must be true. Agents follow these files faithfully, so a stale command or wrong path does real damage.
 - For each line, ask: would removing this cause a mistake? If not, cut it.
-- Once a month, run `/context` to see what loads, and `/doctor` for trim suggestions on `CLAUDE.md`.
+- Once a month, run `/context` to see what loads, and `/doctor` for trim suggestions.
+- When a new Claude model comes out, run `/doctor prompt-audit`, which finds instructions written for older models, stale paths and contradictions. Change a line only for a reason you can name.
 
 ## Security of this folder
 
