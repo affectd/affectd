@@ -1,3 +1,6 @@
 # Fixtures and golden files are compared byte for byte, so Windows checkouts
 # must not rewrite their line endings.
 testdata/** -text
+
+# Packs are the same bytes on every system, and their reader refuses CRLF.
+campaigns/** text eol=lf
