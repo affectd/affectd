@@ -46,18 +46,16 @@ func Read(ctx context.Context, dir string, each func(*datapb.Record) error) (*da
 	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) { return Decode(ctx, r, each) })
 }
 
-// ReadHeader is [Read] for the header alone.
-func ReadHeader(ctx context.Context, dir string) (*datapb.Header, error) {
-	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) {
-		dec, err := newDecoder(r)
-		if err != nil {
-			return nil, err
-		}
-		defer dec.Close()
-		// Only one message of at most 64 KiB is read, so the decompressed size
-		// needs no cap here.
-		return readHeader(bufio.NewReaderSize(dec, maxMessage))
-	})
+// decodeHeader decodes the header of the data file in r.
+func decodeHeader(r io.Reader) (*datapb.Header, error) {
+	dec, err := newDecoder(r)
+	if err != nil {
+		return nil, err
+	}
+	defer dec.Close()
+	// Only one message of at most 64 KiB is read, so the decompressed size
+	// needs no cap here.
+	return readHeader(bufio.NewReaderSize(dec, maxMessage))
 }
 
 // readFile opens the data file in dir for read.
@@ -67,7 +65,7 @@ func readFile(ctx context.Context, dir string, read func(io.Reader) (*datapb.Hea
 		return nil, err
 	}
 	defer root.Close() //nolint:errcheck // read-only, so closing can't lose data
-	f, err := root.Open(ctx, FileName, maxDownload)
+	f, err := root.Open(ctx, FileName, maxInstalled)
 	if err != nil {
 		return nil, err
 	}

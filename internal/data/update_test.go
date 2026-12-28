@@ -115,6 +115,9 @@ func checkInstalled(t *testing.T, dir string, want []byte) {
 	}
 }
 
+// sealed returns what Update installs for file.
+func sealed(bundle, file []byte) []byte { return append(bundleFrame(bundle), file...) }
+
 // editBundle changes a bundle's protobuf form and returns the new JSON.
 func editBundle(t *testing.T, b []byte, edit func(*protobundle.Bundle)) []byte {
 	t.Helper()
@@ -140,6 +143,8 @@ func TestDataVerify(t *testing.T) {
 	current := datatest.File(t, gen)
 	newer := datatest.File(t, gen+60)
 	newerBundle := s.Bundle(t, signerIdentity, oidcIssuer, newer)
+	installedNewer := sealed(newerBundle, newer)
+	installedCurrent := sealed(s.Bundle(t, signerIdentity, oidcIssuer, current), current)
 	vector, err := os.ReadFile(filepath.Join("..", "..", "testdata", "threatdata", "affectd-data-v1.0.pb.zst"))
 	if err != nil {
 		t.Fatal(err)
@@ -156,10 +161,12 @@ func TestDataVerify(t *testing.T) {
 	}{
 		{"the test vector into a new directory", nil, vector, s.Bundle(t, signerIdentity, oidcIssuer, vector), true},
 		{"valid file into a new directory", nil, current, s.Bundle(t, signerIdentity, oidcIssuer, current), true},
-		{"generated just before the signing time plus 5 minutes", current, skewed, s.Bundle(t, signerIdentity, oidcIssuer, skewed), true},
-		{"newer file replaces the installed one", current, newer, newerBundle, true},
-		{"the installed file again is up to date", newer, newer, newerBundle, false},
+		{"generated just before the signing time plus 5 minutes", installedCurrent, skewed, s.Bundle(t, signerIdentity, oidcIssuer, skewed), true},
+		{"newer file replaces the installed one", installedCurrent, newer, newerBundle, true},
+		{"the installed file again is up to date", installedNewer, newer, newerBundle, false},
 		{"a damaged installed copy is replaced", []byte("damaged"), newer, newerBundle, true},
+		{"a forged copy from the future is replaced", sealed(newerBundle, datatest.File(t, math.MaxInt64)), newer, newerBundle, true},
+		{"a copy without a signature is replaced", datatest.File(t, math.MaxInt64), newer, newerBundle, true},
 	}
 	for _, tt := range accepted {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +174,7 @@ func TestDataVerify(t *testing.T) {
 			if err != nil || ok != tt.wantInstalled {
 				t.Fatalf("Update = %v, %v; want %v with no error", ok, err, tt.wantInstalled)
 			}
-			checkInstalled(t, dir, tt.file)
+			checkInstalled(t, dir, sealed(tt.bundle, tt.file))
 		})
 	}
 
@@ -227,12 +234,12 @@ func TestDataVerify(t *testing.T) {
 	}
 	for _, tt := range refusals {
 		t.Run(tt.name, func(t *testing.T) {
-			dir, ok, err := runUpdate(t, cmp.Or(tt.verifier, v), current, release{tt.file, tt.bundle})
+			dir, ok, err := runUpdate(t, cmp.Or(tt.verifier, v), installedCurrent, release{tt.file, tt.bundle})
 			if ok || !errors.Is(err, tt.want) {
 				t.Errorf("Update = %v, %v; want refused with %v", ok, err, tt.want)
 			}
 			checkPrintable(t, err)
-			checkInstalled(t, dir, current)
+			checkInstalled(t, dir, installedCurrent)
 		})
 	}
 }

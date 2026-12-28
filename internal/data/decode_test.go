@@ -352,23 +352,24 @@ func TestDataStale(t *testing.T) {
 	}
 }
 
-func TestDataReadHeader(t *testing.T) {
+func TestDataRead(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := ReadHeader(t.Context(), dir); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("ReadHeader with nothing installed error = %v, want fs.ErrNotExist", err)
+	each := func(*datapb.Record) error { return nil }
+	if _, err := Read(t.Context(), dir, each); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Read with nothing installed error = %v, want fs.ErrNotExist", err)
 	}
 	f := datatest.File(t, 1_780_000_000, datatest.Record("npm", "a"))
 	if err := os.WriteFile(filepath.Join(dir, FileName), f, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if h, err := ReadHeader(t.Context(), dir); err != nil || h.GetGeneratedAt() != 1_780_000_000 || h.GetRecordCount() != 1 {
-		t.Errorf("ReadHeader = %v, %v; want generated_at 1780000000 and 1 record", h, err)
+	if h, err := Read(t.Context(), dir, each); err != nil || h.GetGeneratedAt() != 1_780_000_000 || h.GetRecordCount() != 1 {
+		t.Errorf("Read = %v, %v; want generated_at 1780000000 and 1 record", h, err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, FileName), []byte("damaged"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadHeader(t.Context(), dir); !errors.Is(err, ErrInvalid) {
-		t.Errorf("ReadHeader of a damaged file error = %v, want ErrInvalid", err)
+	if _, err := Read(t.Context(), dir, each); !errors.Is(err, ErrInvalid) {
+		t.Errorf("Read of a damaged file error = %v, want ErrInvalid", err)
 	}
 }
 

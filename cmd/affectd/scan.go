@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -123,7 +124,9 @@ type machine struct {
 	home   string // the user's home folder
 	state  string // affectd's own folder, with the threat data and the database
 	update func(ctx context.Context, dir string) error
-	now    func() time.Time
+	// installed returns the header of the threat data in dir, if it is signed.
+	installed func(ctx context.Context, dir string) (*datapb.Header, error)
+	now       func() time.Time
 }
 
 func thisMachine() (*machine, error) {
@@ -135,7 +138,7 @@ func thisMachine() (*machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &machine{home: home, state: state, update: updateData, now: time.Now}, nil
+	return &machine{home: home, state: state, update: updateData, installed: data.Installed, now: time.Now}, nil
 }
 
 // stateDir returns the folder for what affectd keeps between runs. It has to stay on
@@ -203,23 +206,27 @@ func (m *machine) scan(ctx context.Context, opts scanOptions, stdout, stderr io.
 	}
 }
 
+// maxClockSkew is how far this computer's clock can be behind without a complaint.
+const maxClockSkew = 5 * time.Minute
+
 // refreshData installs newer threat data if there can be any. If that fails, it says
 // so, and the copy from before is used. Its error means that there is no copy to use.
-// current is false if reports may be missing from it, because it is old or because
-// what was downloaded was refused.
+// current is false if reports may be missing from it, because it is old, because
+// this computer's clock can't tell, or because what was downloaded was refused.
 func (m *machine) refreshData(ctx context.Context, stderr io.Writer) (current bool, err error) {
-	// The installed copy was checked when it was downloaded, so nobody else may be
-	// able to replace it.
+	// Nobody else may replace the installed copy between its check and the match.
 	if err := data.PrivateDir(m.state); err != nil {
 		return false, err
 	}
 	// The data is built every hour (decision 0003), so there can hardly be a newer
 	// copy than one from the last hour.
-	installed, err := data.ReadHeader(ctx, m.state)
+	installed, err := m.installed(ctx, m.state)
 	if err == nil {
-		if age := m.age(installed); 0 <= age && age < time.Hour {
+		if age := m.now().Sub(time.Unix(installed.GetGeneratedAt(), 0)); 0 <= age && age < time.Hour {
 			return true, nil
 		}
+	} else if !errors.Is(err, fs.ErrNotExist) && ctx.Err() == nil {
+		complain(stderr, fmt.Errorf("the threat data on this computer can't be used: %w", err))
 	}
 	updateErr := m.update(ctx, m.state)
 	current = true
@@ -228,31 +235,25 @@ func (m *machine) refreshData(ctx context.Context, stderr io.Writer) (current bo
 		return false, ctx.Err()
 	case updateErr != nil && err != nil:
 		return false, fmt.Errorf("there is no threat data to check against: %w", updateErr)
-	case updateErr != nil && m.age(installed) < -maxClockSkew:
-		// The real data would never replace such a copy, which may be forged.
-		return false, fmt.Errorf("the threat data is from the future, so it or this computer's clock is wrong: %w", updateErr)
 	case errors.Is(updateErr, data.ErrUntrusted), errors.Is(updateErr, data.ErrInvalid), errors.Is(updateErr, data.ErrOlder):
 		current = false
 		complain(stderr, fmt.Errorf("refused the threat data that was downloaded, so this uses the last good copy: %w", updateErr))
 	case updateErr != nil:
 		complain(stderr, fmt.Errorf("couldn't get newer threat data, so this uses the last good copy: %w", updateErr))
 	}
-	installed, err = data.ReadHeader(ctx, m.state)
+	installed, err = m.installed(ctx, m.state)
 	if err != nil {
 		return false, err
+	}
+	if time.Unix(installed.GetGeneratedAt(), 0).Sub(m.now()) > maxClockSkew {
+		current = false
+		complain(stderr, errors.New("this computer's clock is behind, so the threat data may be older than it seems"))
 	}
 	if data.Stale(installed, m.now()) {
 		current = false
 		complain(stderr, errors.New("the threat data is more than 48 hours old, so newer reports are missing"))
 	}
 	return current, nil
-}
-
-// maxClockSkew is how far this computer's clock can be behind without a complaint.
-const maxClockSkew = 5 * time.Minute
-
-func (m *machine) age(h *datapb.Header) time.Duration {
-	return m.now().Sub(time.Unix(h.GetGeneratedAt(), 0))
 }
 
 // check scans folder, or the home folder if it is empty, and returns what is known
