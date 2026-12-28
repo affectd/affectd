@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/affectd/affectd/internal/data/datapb"
 	"github.com/affectd/affectd/internal/data/datatest"
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 var update = flag.Bool("update", false, "rewrite the binary test vectors in testdata/threatdata from their readable sources")
@@ -98,6 +101,38 @@ func TestDataDecode(t *testing.T) {
 			t.Errorf("Decode error = %v, want the callback's error", err)
 		}
 	})
+}
+
+// A read that fails says nothing about the file, wherever it happens. Taking it
+// for damage would let an update replace the file without comparing the ages.
+func TestDataReadFails(t *testing.T) {
+	errDisk := errors.New("disk error")
+	file := datatest.Compress(t, datatest.Stream(t, header(2), datatest.Record("npm", "a"), datatest.Record("PyPI", "b")))
+	// Skipping a frame that isn't data is where zstd hides the error.
+	skipped := append([]byte{0x50, 0x2a, 0x4d, 0x18, 4, 0, 0, 0, 1, 2, 3, 4}, file...)
+	for name, file := range map[string][]byte{"data": file, "a skipped frame first": skipped} {
+		if _, _, err := decodeAll(t.Context(), file, maxDecompressed); err != nil {
+			t.Fatalf("%s: Decode error = %v", name, err)
+		}
+		for n := range file {
+			r := io.MultiReader(bytes.NewReader(file[:n]), iotest.ErrReader(errDisk))
+			h, err := Decode(t.Context(), r, func(*datapb.Record) error { return nil })
+			if h != nil || !errors.Is(err, errDisk) || errors.Is(err, ErrInvalid) {
+				t.Errorf("%s, failing after %d bytes: %v, %v; want only the read error", name, n, h, err)
+			}
+		}
+	}
+}
+
+// A file that grows over its size limit while it is read is damaged.
+func TestDataGrowsOverLimit(t *testing.T) {
+	file := datatest.Compress(t, datatest.Stream(t, header(1), datatest.Record("npm", "a")))
+	for n := range file {
+		r := io.MultiReader(bytes.NewReader(file[:n]), iotest.ErrReader(safeio.ErrTooLarge))
+		if _, err := Decode(t.Context(), r, func(*datapb.Record) error { return nil }); !errors.Is(err, ErrInvalid) {
+			t.Errorf("too large after %d bytes: %v, want ErrInvalid", n, err)
+		}
+	}
 }
 
 // Every way a file can break the format or a limit is refused as ErrInvalid.
