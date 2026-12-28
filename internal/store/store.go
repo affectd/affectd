@@ -158,16 +158,17 @@ type Finding struct {
 	// Report is the authoritative report's ID, such as MAL-2025-1234.
 	Report string
 	Kind   Kind
-	// Source is the source whose list of affected versions decided.
+	// Source is the first source that lists this version, or that can.
 	Source string
 	// VersionUnclear means that only some versions are affected, and it can't be
-	// told whether this is one of them. The user has to check.
+	// told whether this is one of them, because this version or theirs isn't known
+	// or can't be read. The user has to check.
 	VersionUnclear bool
 	// SourcesDisagree means that another source doesn't list this version.
 	SourcesDisagree bool
 	// Withdrawn is when the report was withdrawn, in Unix seconds, or 0 if it
-	// stands. A withdrawn finding is kept only to tell the user why it is no
-	// longer one. It is a number, as in the threat data, because a crafted one
+	// stands. A withdrawn finding is kept, for as long as its package is there,
+	// only to tell the user why it is no longer one. It is a number, as in the threat data, because a crafted one
 	// can be out of range for a [time.Time].
 	Withdrawn int64
 }
@@ -186,9 +187,8 @@ type Snapshot struct {
 	Findings []LocatedFinding
 }
 
-// LocatedFinding is a finding and where its package is, by the last scan. It can
-// have no place, if that scan wasn't matched yet or the report was withdrawn, and
-// the package is gone.
+// LocatedFinding is a finding and where its package is, by the last scan. It has no
+// place if that scan wasn't matched yet and the package is gone.
 type LocatedFinding struct {
 	Finding
 	// Locations are where the package is installed, as in [inventory.Package].
@@ -357,7 +357,7 @@ func userVersion(ctx context.Context, q querier) (int, error) {
 //
 // Store only scans of the user's home folder, with its absolute path. A scan of
 // another folder would replace what is known about the home folder, and the next
-// match would then drop its findings, so match that one without the store.
+// match would then drop its findings, so give that one a store of its own.
 //
 // The last write wins, whichever scan started or ended first. Each package needs
 // at least one location, as every package from a scan has. An [inventory.Scan]

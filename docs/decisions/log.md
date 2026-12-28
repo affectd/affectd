@@ -24,6 +24,7 @@ Add an entry in the pull request that makes the decision, at the end of its area
 
 - **A finding doesn't save where its package is** (28 December 2026, #78). The packages' locations and the MCP servers that ask for a package are already stored, so they are looked up when the findings are read, all in one read. We rejected a copy in each finding, which repeats one finding for every server and can be out of date, and a link to a server's row, because every scan replaces those. The cost: another server that starts using a package that is already reported is a new place in that finding, not a new finding.
 - **A scan records the date of the threat data it was matched with** (28 December 2026, #78). Without one, it wasn't matched yet, so having no findings says nothing. We rejected a yes or no, which can't tell that newer data has arrived since.
+- **A withdrawn finding stays until its package is gone** (28 December 2026, #79). The user has to learn why a finding was cleared, and matching doesn't know when they have seen it. We rejected showing it only until the next match, which can be an hour later while nobody looks, and keeping it for good, which only makes the list longer. The cost: someone who removed the package before the report was withdrawn isn't told.
 
 ## CI and tooling
 

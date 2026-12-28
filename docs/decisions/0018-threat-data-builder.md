@@ -15,7 +15,7 @@ Status: Proposed
 - Every OpenSSF malicious-package report is included.
 - A vulnerability is included when one of its aliases is a CVE in KEV. Only reports from GitHub's and PyPA's databases are used, because `NOTICE` must list each source.
 - Reports of the same CVE in the same package become one record. PyPA's report comes first for PyPI, then GitHub's. Within one database, versions that end come before versions that don't. A report with several CVEs in KEV is grouped by the first of them.
-- An exploited vulnerability is withdrawn only when every report of it is. This narrows [0005](0005-source-authority.md), where a withdrawal always wins, because databases also withdraw duplicates. For malicious packages 0005 is unchanged.
+- An exploited vulnerability is withdrawn only when every report of it is. This narrows [0005](0005-source-authority.md), where a withdrawal always wins, because databases also withdraw duplicates. Then each of its reports stays a record of its own, because a device can have a finding under any of their IDs. For malicious packages 0005 is unchanged.
 
 **One report can't stop or hide another.** Whoever publishes a malicious package chooses its name and versions, so the builder never drops more than the part that devices can't read, and logs each report it does this to by its ID.
 
