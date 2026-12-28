@@ -35,6 +35,16 @@ Add an entry in the pull request that makes the decision, at the end of its area
 - **A report counts the MCP servers that affectd can't check** (28 December 2026, #82). One started with `pnpm` or a script is never matched, so saying nothing would make it look safe. We rejected listing each one under "check yourself": most are harmless, and people would learn to skip that section.
 - **No report without threat data** (28 December 2026, #82). An unmatched scan has no findings of its own, which would look like good news, so writing a report fails.
 
+## The command line
+
+- **A finished scan exits with 0 whatever it found, unless `--fail-on` asks otherwise** (28 December 2026, #83). Someone who runs it by hand isn't helped by a failure, and a script says what it cares about. A finding then gives 3 and not the 1 that some scanners use, because 1 already means that affectd itself failed, and a build has to tell the two apart.
+- **`--fail-on` counts a version that can't be told, but not an MCP server whose package is unknown** (28 December 2026, #83). The first may be the reported one. The second has no report at all, and `bunx` servers are always unknown, so the option would fail for good on some machines. The cost: a script that wants to be stricter has to read the JSON.
+- **Files that couldn't be read don't change the exit code** (28 December 2026, #83). A home folder nearly always has a few, so `--fail-on` would fail there every time. The report counts them. The cost: whoever wrote a project can make its lockfile unreadable to affectd, for example by making it too large, and `--fail-on` passes.
+- **`scan` doesn't download threat data that is under an hour old** (28 December 2026, #83). It is built every hour, so there would hardly be newer data, and each download is 4.8 MB. The cost: a report published in the meantime is seen up to an hour later.
+- **A copy of the threat data from the future is refused** (28 December 2026, #83). No signed file can have such a date, and genuine data would never replace it, so a forged one would stay for good. The cost: if the clock is over five minutes behind and there is no network, the scan fails.
+- **affectd keeps its data in the system's folder for local state** (28 December 2026, #83): `~/Library/Application Support/affectd`, `$XDG_STATE_HOME/affectd` or `~/.local/state/affectd`, and `%LocalAppData%\affectd`. We rejected the cache folders of macOS and Linux, because cleaners empty them, and Windows' roaming folder, because it can be copied to other computers.
+- **Scanning one folder uses a database of its own, deleted afterwards** (28 December 2026, #83). The stored inventory is the home folder's, and another scan would replace it.
+
 ## CI and tooling
 
 - **Don't use Allstar** (13 December 2026, #42). OpenSSF retired the hosted app, and its branch-protection check can't read GitHub rulesets. The "Protect main" ruleset covers those rules.
