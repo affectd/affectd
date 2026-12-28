@@ -41,7 +41,8 @@ func ReadWanted(ctx context.Context, dir string, wanted func(ecosystem, name []b
 }
 
 // Read is [Decode] for the data file in dir. Its error wraps fs.ErrNotExist if
-// there is none, and [ErrInvalid] if the file is damaged.
+// there is none, and [ErrInvalid] if the file is damaged, but not if reading it
+// fails.
 func Read(ctx context.Context, dir string, each func(*datapb.Record) error) (*datapb.Header, error) {
 	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) { return Decode(ctx, r, each) })
 }
@@ -49,14 +50,11 @@ func Read(ctx context.Context, dir string, each func(*datapb.Record) error) (*da
 // ReadHeader is [Read] for the header alone.
 func ReadHeader(ctx context.Context, dir string) (*datapb.Header, error) {
 	return readFile(ctx, dir, func(r io.Reader) (*datapb.Header, error) {
-		dec, err := newDecoder(r)
-		if err != nil {
-			return nil, err
-		}
-		defer dec.Close()
-		// Only one message of at most 64 KiB is read, so the decompressed size
-		// needs no cap here.
-		return readHeader(bufio.NewReaderSize(dec, maxMessage))
+		return decompress(r, func(r io.Reader) (*datapb.Header, error) {
+			// Only one message of at most 64 KiB is read, so the decompressed
+			// size needs no cap here.
+			return readHeader(bufio.NewReaderSize(r, maxMessage))
+		})
 	})
 }
 
@@ -84,23 +82,45 @@ func decode(ctx context.Context, r io.Reader, limit int64, each func(*datapb.Rec
 // decodeWanted is decode for the records that wanted reports true for, as in
 // [ReadWanted], or for all if it is nil.
 func decodeWanted(ctx context.Context, r io.Reader, limit int64, wanted func(ecosystem, name []byte) bool, each func(*datapb.Record) error) (*datapb.Header, error) {
-	dec, err := newDecoder(r)
-	if err != nil {
-		return nil, err
-	}
-	defer dec.Close()
-	return decodeStream(ctx, &cappedReader{r: dec, left: limit}, wanted, each)
+	return decompress(r, func(r io.Reader) (*datapb.Header, error) {
+		return decodeStream(ctx, &cappedReader{r: r, left: limit}, wanted, each)
+	})
 }
 
-// newDecoder returns a zstd decoder that runs in the calling goroutine and
-// refuses frames that ask for a window over 8 MiB. The 1 GiB limit on the
-// decompressed stream is cappedReader's job.
-func newDecoder(r io.Reader) (*zstd.Decoder, error) {
-	dec, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(maxWindow))
+// decompress calls read with the decompressed stream of r. The decoder runs in
+// the calling goroutine and refuses frames that ask for a window over 8 MiB. The
+// 1 GiB limit on the decompressed stream is cappedReader's job.
+//
+// If r fails, the file can't be called damaged, so that error is returned
+// instead of ErrInvalid. It comes from r itself, because the decoder reports
+// some failed reads as the end of the file.
+func decompress(r io.Reader, read func(io.Reader) (*datapb.Header, error)) (*datapb.Header, error) {
+	src := &sourceReader{r: r}
+	dec, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(maxWindow))
 	if err != nil {
 		return nil, invalid("start decompressing", err)
 	}
-	return dec, nil
+	defer dec.Close()
+	h, err := read(dec)
+	if src.err != nil && errors.Is(err, ErrInvalid) {
+		return nil, fmt.Errorf("read threat data: %w", src.err)
+	}
+	return h, err
+}
+
+// sourceReader keeps the error of a failed read. The end of the file isn't one,
+// and neither is its size limit, which only a damaged file exceeds.
+type sourceReader struct {
+	r   io.Reader
+	err error
+}
+
+func (s *sourceReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, safeio.ErrTooLarge) {
+		s.err = err
+	}
+	return n, err
 }
 
 // decodeStream checks a decompressed stream and passes the wanted records to each.
@@ -367,12 +387,9 @@ func checkCount(field string, n, limit int) error {
 	return nil
 }
 
-// invalid wraps err from reading the file as ErrInvalid. A cancelled context
-// is not the file's fault, so it is returned unwrapped.
+// invalid wraps err from decoding the file as ErrInvalid. [decompress] tells
+// apart the errors that aren't the file's fault.
 func invalid(what string, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
 	if errors.Is(err, io.EOF) {
 		err = io.ErrUnexpectedEOF
 	}

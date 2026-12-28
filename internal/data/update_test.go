@@ -480,3 +480,45 @@ func TestDataCleanup(t *testing.T) {
 		}
 	}
 }
+
+// failingContext fails every operation after the first few that check it, as a
+// disk can. safeio checks it before each read.
+type failingContext struct {
+	context.Context
+	checks int
+	err    error
+}
+
+func (c *failingContext) Err() error {
+	if c.checks == 0 {
+		return c.err
+	}
+	c.checks--
+	return nil
+}
+
+// If reading the installed copy fails partway, an older file doesn't replace it.
+func TestDataInstalledCopyReadFails(t *testing.T) {
+	now := time.Now()
+	current := datatest.File(t, now.Add(-time.Hour).Unix(), datatest.Record("npm", "evil"))
+	dir := installed(t, current)
+	u := &Updater{dir: dir}
+	older := &datapb.Header{GeneratedAt: now.Add(-2 * time.Hour).Unix()}
+	errDisk := errors.New("disk error")
+	for checks := range 1000 {
+		newer, err := u.newerThanInstalled(&failingContext{t.Context(), checks, errDisk}, older)
+		if newer {
+			t.Errorf("failing after %d checks: an older file would replace the installed copy", checks)
+		}
+		if errors.Is(err, ErrOlder) { // it read the whole header
+			if checks < 3 {
+				t.Errorf("only %d checks before the header was read, want failures partway", checks)
+			}
+			return
+		}
+		if !errors.Is(err, errDisk) || errors.Is(err, ErrInvalid) {
+			t.Errorf("failing after %d checks: %v; want the read error", checks, err)
+		}
+	}
+	t.Error("the header was never read")
+}
