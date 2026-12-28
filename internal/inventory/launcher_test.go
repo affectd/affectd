@@ -245,6 +245,38 @@ func TestLaunchedPackage(t *testing.T) {
 		{"cmd", "/c|npm|" + strings.Repeat("-s|", maxMCPArgs) + leftOut, unknownNPM},
 		{"cmd", "/c|uv|tool run server-files", MCPPackage{Ecosystem: PyPI}},
 		{"cmd", "/c|npm|-s|" + strings.Repeat("-s ", maxMCPArgs) + "exec server-files", unknownNPM},
+
+		// uv run installs what --with names, whatever program it then starts.
+		{"uv", "run|--with|mcp[cli]|mcp|run|/x/server.py", pypi("mcp", "")},
+		{"uv", "run|--frozen|--with|mcp[cli]==1.2.3|mcp|run|/x/server.py", pypi("mcp", "1.2.3")},
+		{"/opt/homebrew/bin/uv", "run|--no-project|-p|3.12|--with=Server_Files|-m|server", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--no-project|-p|3.12|--with=server_files|-m|server", pypi("server-files", "")},
+		{"uv", "run|-w|server-files>=1.2,<2|--script|x.py", pypi("server-files", "")},
+		{"uv", "run|--with|server-files", pypi("server-files", "")},
+		{"uv", "run|--with|server-files|--|python|--with|other", pypi("server-files", "")},
+		{"cmd", "/c|uv|run|--with|server-files|x.py", pypi("server-files", "")},
+		// Unlike uvx, uv run takes what follows an "@" for a file or an address.
+		{"uv", "run|--with|server-files@1.0|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|server-files@latest|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|./server-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|a,./b|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|https://a.example/x?k=1,b|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|a[x,y]>=1,<2|x.py", pypi("a", "")},
+		{"uv", "run|--with|a" + strings.Repeat(",b", maxMCPValueSize/2) + "|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|-p|/x/python|--with|server-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|-qw|server-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with||x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|-wserver-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--index|https://a.example|--with|server-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|server-files|--with-editable|/x|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|--with|server-files|${OPTION}|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "--directory|/x|run|--with|server-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"./uv", "run|--with|server-files|x.py", MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|cd x && uv run --with server-files x.py", MCPPackage{Ecosystem: PyPI}},
+		{"cmd", "/c|cd x && uv run --with=server-files x.py", MCPPackage{Ecosystem: PyPI}},
+		// Whether the script is the value of an option isn't known.
+		{"uv", "run|--unknown|x.py|--with|server-files", MCPPackage{Ecosystem: PyPI}},
+		{"uv", "run|-q|x.py|--with|server-files", MCPPackage{Ecosystem: PyPI}},
 		// An option can come before the command, and may have a value.
 		{"npm", "--yes|exec|server-files", unknownNPM},
 		{"npm", "--prefix|/x|-s|exec|server-files", unknownNPM},
@@ -280,6 +312,10 @@ func TestLaunchedPackage(t *testing.T) {
 		{"uv", "--directory|/x|run|tool|run", MCPPackage{}},
 		{"uv", "--directory=tool|run|server.py", MCPPackage{}},
 		{"bun", "--cwd=x|run|dev", MCPPackage{}},
+		{"uv", "run|server.py|--with|server-files", MCPPackage{}},
+		{"uv", "run|--frozen|server.py", MCPPackage{}},
+		{"uv", "run|--with-requirements|x.txt|server.py", MCPPackage{}},
+		{"uv", "pip|install|--with|server-files", MCPPackage{}},
 		{"uv", "tool|install|run", MCPPackage{}},
 		{"uv", "tool", MCPPackage{}},
 		{"cmd", "/c|npm|run|exec", MCPPackage{}},
@@ -319,6 +355,8 @@ func TestLaunchedPackagesSeveral(t *testing.T) {
 		{"npx", "-y|--package=a|-q|--package|b@1.0.0|--|c", []MCPPackage{a, b}},
 		{"cmd", "/c|npx|-p|a|-p|b@1.0.0|a", []MCPPackage{a, b}},
 		{"uvx", "--from|a|--from|b|a", []MCPPackage{{PyPI, "a", ""}, {PyPI, "b", ""}}},
+		{"uv", "run|--with|a==1.0|--with=b|--with|./c|python|x.py", []MCPPackage{{PyPI, "a", "1.0"}, {PyPI, "b", ""}, {Ecosystem: PyPI}}},
+		{"uv", "run|--with|a,b[x,y]==1.0, c>=1,<2|--with|d|x.py", []MCPPackage{{PyPI, "a", ""}, {PyPI, "b", "1.0"}, {PyPI, "c", ""}, {PyPI, "d", ""}}},
 		// One that can't be told doesn't hide the others.
 		{"npx", "-p|a|-p|github:x/y|-p|b@1.0.0|a", []MCPPackage{a, unknownNPM, b}},
 		{"npx", "-p|a|-p|" + strings.Repeat("a", 300) + "|a", []MCPPackage{a, unknownNPM}},
@@ -441,6 +479,26 @@ func TestInventoryMCPCommandLine(t *testing.T) {
 		{"C:/Users/John Smith/npx.cmd", `"-y","server-files"`, "C:/Users/John…", unknownNPM},
 		{"'C:/Users/John Smith/uv.exe'", `"tool","run","server-files"`, "C:/Users/John…", MCPPackage{Ecosystem: PyPI}},
 		{"C:/Users/John Smith/npm.cmd", `"start"`, "C:/Users/John…", MCPPackage{}},
+		{"C:/Users/John Smith/npm/npx.cmd -y server-files", "", "C:/Users/John…", unknownNPM},
+		{"C:/Users/John Smith/npm/npx.cmd -y", `"server-files"`, "C:/Users/John…", unknownNPM},
+		{"'C:/Users/John Smith/npm/npx.cmd' '-y' 'server-files'", "", "C:/Users/John…", unknownNPM},
+		{"C:/Users/John A. Smith (work)/My Tools/uvx.exe server-files", "", "C:/Users/John…", MCPPackage{Ecosystem: PyPI}},
+		{"C:/Users/John Smith/npm.cmd --prefix 'C:/a b' exec server-files", "", "C:/Users/John…", unknownNPM},
+		{"C:/Users/John Smith/uv.exe run --with server-files x.py", "", "C:/Users/John…", MCPPackage{Ecosystem: PyPI}},
+		{"~/My Tools/npx -y server-files", "", "~/My…", unknownNPM},
+		{"./My Tools/npx -y server-files", "", "./My…", unknownNPM},
+		{"${HOME}/My Tools/npx -y server-files", "", "${HOME}/My…", unknownNPM},
+		{"//host/My Tools/npx.cmd -y server-files", "", "//host/My…", unknownNPM},
+		{"C:/a" + strings.Repeat(" b/c", 100) + "/npx.cmd server-files", "", "C:/a…", unknownNPM},
+		// Not every launcher is looked at.
+		{"/a" + strings.Repeat(" /npm", 2*maxLauncherPaths), "", "/a…", unknownNPM},
+		{"/a" + strings.Repeat(" /npm", maxLauncherPaths), "", "/a…", MCPPackage{}},
+		{"node /x/npx", "", "node…", MCPPackage{}},
+		{"C:/Users/uv tools/npx.cmd server-files", "", "C:/Users/uv…", unknownNPM},
+		{"/usr/bin/uvx server-files --npx /usr/bin/npx", "", "/usr/bin/uvx…", MCPPackage{Ecosystem: PyPI}},
+		{"C:/Users/John Smith/npm.cmd start", "", "C:/Users/John…", MCPPackage{}},
+		{"C:/Users/John Smith/npx/server.exe -y", "", "C:/Users/John…", MCPPackage{}},
+		{"C:/Users/John Smith/uv.exe run server.py", "", "C:/Users/John…", MCPPackage{}},
 		{"npm run exec", "", "npm…", MCPPackage{}},
 		{"uv run server.py", "", "uv…", MCPPackage{}},
 		{"cmd /c node x.js", "", "cmd…", MCPPackage{}},
@@ -533,6 +591,7 @@ func FuzzLaunchedPackage(f *testing.F) {
 		{"npx", `["-p","a@1.0.0","--package=@b/c","--","node"]`},
 		{"uvx", `["--from","a[x]==1.0","b"]`},
 		{"npm", `["--prefix","/x","exec","a"]`},
+		{"uv", `["run","--frozen","--with","a[x]==1.0,b","c"]`},
 	} {
 		f.Add(seed[0], seed[1])
 	}
@@ -542,7 +601,8 @@ func FuzzLaunchedPackage(f *testing.F) {
 			return
 		}
 		got := launchedPackages(program, args, true)
-		if len(got) == 0 || len(got) > max(1, len(args)) {
+		// One argument of uv run can name several, with commas between them.
+		if len(got) == 0 || len(got) > max(1, len(args)+strings.Count(list, ",")) {
 			t.Errorf("got %d packages from %d arguments", len(got), len(args))
 		}
 		for _, pkg := range got {
