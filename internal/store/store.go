@@ -185,6 +185,11 @@ type Snapshot struct {
 	Scan Scan
 	// Findings are in the order they were stored, including the withdrawn ones.
 	Findings []LocatedFinding
+	// UnmatchedServers are the MCP servers that matching can't check, so that no
+	// finding is about them: those whose package isn't known, those that start
+	// another program or connect to an address, and those that run a container image,
+	// which the threat data doesn't have (decision 0017). Never show them as safe.
+	UnmatchedServers []inventory.MCPServer
 }
 
 // LocatedFinding is a finding and where its package is, by the last scan. It has no
@@ -508,6 +513,10 @@ func readSnapshot(ctx context.Context, q querier) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	unmatched, err := readMCPServers(ctx, q, "WHERE package_name = '' OR package_ecosystem = '"+string(inventory.Docker)+"'")
+	if err != nil {
+		return Snapshot{}, err
+	}
 	// Findings about one package share its places, however many there are.
 	locations := map[inventory.MCPPackage][]string{}
 	for _, p := range packages {
@@ -517,7 +526,7 @@ func readSnapshot(ctx context.Context, q querier) (Snapshot, error) {
 	for i := range servers {
 		launchedBy[servers[i].Package] = append(launchedBy[servers[i].Package], servers[i])
 	}
-	snapshot := Snapshot{Scan: scan}
+	snapshot := Snapshot{Scan: scan, UnmatchedServers: unmatched}
 	for _, f := range findings {
 		pkg := inventory.MCPPackage{Ecosystem: f.Ecosystem, Name: f.Name, Version: f.Version}
 		snapshot.Findings = append(snapshot.Findings, LocatedFinding{f, locations[pkg], launchedBy[pkg]})

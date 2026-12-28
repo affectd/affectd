@@ -26,6 +26,15 @@ Add an entry in the pull request that makes the decision, at the end of its area
 - **A scan records the date of the threat data it was matched with** (28 December 2026, #78). Without one, it wasn't matched yet, so having no findings says nothing. We rejected a yes or no, which can't tell that newer data has arrived since.
 - **A withdrawn finding stays until its package is gone** (28 December 2026, #79). The user has to learn why a finding was cleared, and matching doesn't know when they have seen it. We rejected showing it only until the next match, which can be an hour later while nobody looks, and keeping it for good, which only makes the list longer. The cost: someone who removed the package before the report was withdrawn isn't told.
 
+## Reporting
+
+- **The JSON report is our own small format** (28 December 2026, #82). Scripts will depend on it, so it has a version number, and [scan-json.md](../scan-json.md) says what can change without a new one. We rejected protobuf's JSON, whose exact text changes between builds on purpose, and SARIF, which is made for findings in source code and has no good place for an MCP server.
+- **A report has one entry for each package, with all its reports** (28 December 2026, #82). One entry for each report would repeat all the package's places every time.
+- **Text drops hidden characters and shortens long names, and JSON escapes and keeps them** (28 December 2026, #82). An attacker chooses these names, a terminal obeys some characters, and long runs of spaces can put a fake line on the screen. The cost: two names that differ only in what was left out look the same in the text. The JSON shows the difference.
+- **The text lists every compromised package, but at most 50 entries of each other kind** (28 December 2026, #82). One crafted file can hold thousands of MCP servers, which would push a real finding off the screen. The totals come last, where they are always seen, and the JSON has everything.
+- **A report counts the MCP servers that affectd can't check** (28 December 2026, #82). One started with `pnpm` or a script is never matched, so saying nothing would make it look safe. We rejected listing each one under "check yourself": most are harmless, and people would learn to skip that section.
+- **No report without threat data** (28 December 2026, #82). An unmatched scan has no findings of its own, which would look like good news, so writing a report fails.
+
 ## CI and tooling
 
 - **Don't use Allstar** (13 December 2026, #42). OpenSSF retired the hosted app, and its branch-protection check can't read GitHub rulesets. The "Protect main" ruleset covers those rules.

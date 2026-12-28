@@ -393,7 +393,8 @@ func TestStoreSnapshot(t *testing.T) {
 		t.Errorf("Snapshot of a new store = %+v, %v; want ErrNoScan", got, err)
 	}
 	replaceInventory(t, s, testPackages, testServers)
-	assertSnapshot(t, s, Snapshot{Scan: Scan{Root: testRoot, Finished: testFinished}})
+	unmatched := testServers[:4] // the others name their package
+	assertSnapshot(t, s, &Snapshot{Scan: Scan{Root: testRoot, Finished: testFinished}, UnmatchedServers: unmatched})
 
 	finding := func(ecosystem inventory.Ecosystem, name, version, report string) Finding {
 		return Finding{Ecosystem: ecosystem, Name: name, Version: version, Report: report, Kind: Malicious, Source: "osv"}
@@ -407,7 +408,7 @@ func TestStoreSnapshot(t *testing.T) {
 	setFindings(t, s, []Finding{installed, both, launched, unclear, other, gone})
 	matched := Scan{Root: testRoot, Finished: testFinished, DataTime: testDataTime}
 	locations := testPackages[1].Locations
-	assertSnapshot(t, s, Snapshot{Scan: matched, Findings: []LocatedFinding{
+	assertSnapshot(t, s, &Snapshot{Scan: matched, UnmatchedServers: unmatched, Findings: []LocatedFinding{
 		{Finding: installed, Locations: locations},
 		{Finding: both, Locations: locations},
 		{Finding: launched, MCPServers: testServers[5:6]},
@@ -420,8 +421,9 @@ func TestStoreSnapshot(t *testing.T) {
 	// snapshot says so. The places are those of the new scan.
 	servers := []inventory.MCPServer{testServers[5], testServers[5]}
 	servers[1].Name = "other tools"
-	replaceInventory(t, s, testPackages[2:3], servers)
-	assertSnapshot(t, s, Snapshot{Scan: Scan{Root: testRoot, Finished: testFinished}, Findings: []LocatedFinding{
+	image := inventory.MCPServer{Name: "image", Command: "docker", Package: inventory.MCPPackage{Ecosystem: inventory.Docker, Name: "a", Version: "1"}, Source: ".mcp.json"}
+	replaceInventory(t, s, testPackages[2:3], append(servers, image))
+	assertSnapshot(t, s, &Snapshot{Scan: Scan{Root: testRoot, Finished: testFinished}, UnmatchedServers: []inventory.MCPServer{image}, Findings: []LocatedFinding{
 		{Finding: installed},
 		{Finding: both},
 		{Finding: launched, MCPServers: servers},
@@ -431,9 +433,9 @@ func TestStoreSnapshot(t *testing.T) {
 	}})
 }
 
-func assertSnapshot(tb testing.TB, s *Store, want Snapshot) {
+func assertSnapshot(tb testing.TB, s *Store, want *Snapshot) {
 	tb.Helper()
-	if got, err := s.Snapshot(tb.Context()); err != nil || !reflect.DeepEqual(got, want) {
+	if got, err := s.Snapshot(tb.Context()); err != nil || !reflect.DeepEqual(got, *want) {
 		tb.Errorf("Snapshot = %+v, %v\nwant %+v", got, err, want)
 	}
 }
