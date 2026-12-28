@@ -102,10 +102,10 @@ func TestScanFailOn(t *testing.T) {
 		rec                              *datapb.Record
 		none, onCompromised, onExploited int
 	}{
-		{"nothing", other, 0, 0, 0},
+		{"nothing", other, 0, 4, 4}, // the fixture has a file that can't be read
 		{"malicious", malicious, 0, 3, 3},
 		{"maybe malicious", unclear, 0, 3, 3},
-		{"exploited", exploited, 0, 0, 3},
+		{"exploited", exploited, 0, 4, 3},
 	} {
 		for args, want := range map[string]int{"": tt.none, "--fail-on=compromised": tt.onCompromised, "--fail-on=exploited": tt.onExploited} {
 			m := fakeMachine(t, "infected-npm", tt.rec)
@@ -122,8 +122,41 @@ func TestScanFailOn(t *testing.T) {
 	withdrawn := datatest.Malicious("MAL-1", "fake-stealer")
 	withdrawn.Withdrawn = built
 	installData(t, m, scanTime, withdrawn)
-	if code, stdout, _ := scanWith(t, m, "--fail-on=exploited"); code != 0 || !strings.Contains(stdout, "WITHDRAWN (1)") {
+	if code, stdout, _ := scanWith(t, m, "--fail-on=exploited"); code != 4 || !strings.Contains(stdout, "WITHDRAWN (1)") {
 		t.Errorf("withdrawn: exit code %d, stdout\n%s", code, stdout)
+	}
+}
+
+// Finding nothing is good news only if everything was checked.
+func TestScanIncomplete(t *testing.T) {
+	lockfile := func(padding int) map[string]string {
+		return map[string]string{"package-lock.json": strings.Repeat(" ", padding) + `{"lockfileVersion": 3, "packages": {"node_modules/fake-stealer": {"version": "1.0.0"}}}`}
+	}
+	for _, tt := range []struct {
+		name      string
+		files     map[string]string
+		installed int64
+		updateErr error
+		want      int // with --fail-on
+	}{
+		{"all is well", nil, built, nil, 0},
+		{"offline, with recent data", nil, built, errors.New("no network"), 0},
+		{"offline, with old data", nil, scanTime - 48*60*60 - 1, errors.New("no network"), 4},
+		{"refused data", nil, built, data.ErrUntrusted, 4},
+		{"a readable lockfile", lockfile(0), built, nil, 3},
+		{"a lockfile that is made too large", lockfile(5 << 20), built, nil, 4},
+		{"found, with refused data", lockfile(0), built, data.ErrUntrusted, 3},
+	} {
+		m := fakeMachine(t, "")
+		fakemachine.WriteFiles(t, m.home, tt.files)
+		installData(t, m, tt.installed, datatest.Malicious("MAL-1", "fake-stealer"))
+		m.update = func(context.Context, string) error { return tt.updateErr }
+		if code, _, _ := scanWith(t, m, "--fail-on=compromised"); code != tt.want {
+			t.Errorf("%s: exit code %d, want %d", tt.name, code, tt.want)
+		}
+		if code, _, _ := scanWith(t, m); code != 0 {
+			t.Errorf("%s, without --fail-on: exit code %d", tt.name, code)
+		}
 	}
 }
 

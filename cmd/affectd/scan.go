@@ -41,15 +41,19 @@ Exit codes:
   1  The scan or the check failed, so there is no result
   2  The arguments are wrong
   3  The scan found what --fail-on names
+  4  The scan didn't find what --fail-on names, but it may have missed it: some
+     files couldn't be read, or the threat data is over 48 hours old or an update
+     of it was refused
 
-What couldn't be read or checked is in the report, and doesn't change the exit
-code. So 0 doesn't prove that a folder from someone you don't trust is safe.
+MCP servers that affectd can't check are in the report, and don't change the
+exit code.
 `
 
 const (
-	exitFailed = 1
-	exitUsage  = 2
-	exitFound  = 3
+	exitFailed     = 1
+	exitUsage      = 2
+	exitFound      = 3
+	exitIncomplete = 4
 )
 
 type scanOptions struct {
@@ -168,7 +172,8 @@ func updateData(ctx context.Context, dir string) error {
 // scan scans, checks what it found, writes the report, and returns the exit code.
 func (m *machine) scan(ctx context.Context, opts scanOptions, stdout, stderr io.Writer) int {
 	// First, because without threat data there is no point in the scan, which is slow.
-	if err := m.refreshData(ctx, stderr); err != nil {
+	current, err := m.refreshData(ctx, stderr)
+	if err != nil {
 		complain(stderr, err)
 		return exitFailed
 	}
@@ -185,50 +190,62 @@ func (m *machine) scan(ctx context.Context, opts scanOptions, stdout, stderr io.
 		complain(stderr, fmt.Errorf("write the report: %w", err))
 		return exitFailed
 	}
-	if found(snapshot.Findings, opts.failOn) {
+	switch {
+	case opts.failOn == "":
+		return 0
+	case found(snapshot.Findings, opts.failOn):
 		return exitFound
+	case !current || snapshot.Scan.Unread > 0:
+		// Whoever wrote a project can make its lockfile unreadable to affectd.
+		return exitIncomplete
+	default:
+		return 0
 	}
-	return 0
 }
 
 // refreshData installs newer threat data if there can be any. If that fails, it says
 // so, and the copy from before is used. Its error means that there is no copy to use.
-func (m *machine) refreshData(ctx context.Context, stderr io.Writer) error {
+// current is false if reports may be missing from it, because it is old or because
+// what was downloaded was refused.
+func (m *machine) refreshData(ctx context.Context, stderr io.Writer) (current bool, err error) {
 	// The installed copy was checked when it was downloaded, so nobody else may be
 	// able to replace it.
 	if err := data.PrivateDir(m.state); err != nil {
-		return err
+		return false, err
 	}
 	// The data is built every hour (decision 0003), so there can hardly be a newer
 	// copy than one from the last hour.
 	installed, err := data.ReadHeader(ctx, m.state)
 	if err == nil {
 		if age := m.age(installed); 0 <= age && age < time.Hour {
-			return nil
+			return true, nil
 		}
 	}
 	updateErr := m.update(ctx, m.state)
+	current = true
 	switch {
 	case ctx.Err() != nil:
-		return ctx.Err()
+		return false, ctx.Err()
 	case updateErr != nil && err != nil:
-		return fmt.Errorf("there is no threat data to check against: %w", updateErr)
+		return false, fmt.Errorf("there is no threat data to check against: %w", updateErr)
 	case updateErr != nil && m.age(installed) < -maxClockSkew:
 		// The real data would never replace such a copy, which may be forged.
-		return fmt.Errorf("the threat data is from the future, so it or this computer's clock is wrong: %w", updateErr)
+		return false, fmt.Errorf("the threat data is from the future, so it or this computer's clock is wrong: %w", updateErr)
 	case errors.Is(updateErr, data.ErrUntrusted), errors.Is(updateErr, data.ErrInvalid), errors.Is(updateErr, data.ErrOlder):
+		current = false
 		complain(stderr, fmt.Errorf("refused the threat data that was downloaded, so this uses the last good copy: %w", updateErr))
 	case updateErr != nil:
 		complain(stderr, fmt.Errorf("couldn't get newer threat data, so this uses the last good copy: %w", updateErr))
 	}
 	installed, err = data.ReadHeader(ctx, m.state)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if data.Stale(installed, m.now()) {
+		current = false
 		complain(stderr, errors.New("the threat data is more than 48 hours old, so newer reports are missing"))
 	}
-	return nil
+	return current, nil
 }
 
 // maxClockSkew is how far this computer's clock can be behind without a complaint.
@@ -315,9 +332,6 @@ func scanFolder(ctx context.Context, dir string) (*inventory.Result, error) {
 // found reports whether one of the findings is what failOn names. A version that
 // can't be told counts, because it may be the affected one.
 func found(findings []store.LocatedFinding, failOn string) bool {
-	if failOn == "" {
-		return false
-	}
 	return slices.ContainsFunc(findings, func(f store.LocatedFinding) bool {
 		return f.Withdrawn == 0 && (f.Kind == store.Malicious || failOn == "exploited")
 	})
