@@ -28,7 +28,7 @@ F09 finds the installed packages that the threat data reports as malicious, and 
 
 ## Consequences
 
-- On an Apple M4, one match of 10,000 packages takes about 37 ms with the real file of 27 December 2026 and 35 ms in `BenchmarkMatch`, and allocates under 20 MB. With reading the inventory from the store and saving the findings, `BenchmarkRematch` takes about 38 ms and allocates 22 MB. The budget is 50 ms, so there isn't much room on slower laptops.
+- On an Apple M4, one match of 10,000 packages takes about 37 ms with the real file of 27 December 2026 and 35 ms in `BenchmarkMatch`, and allocates under 20 MB. With reading the inventory from the store and saving the findings, `BenchmarkRematch` takes about 39 ms and allocates 22 MB. The budget is 50 ms, so there isn't much room on slower laptops.
 - Time grows with the file. Reports grew by about 8% in 2026, but 142,257 came in one month, November 2025.
 - Reports about packages that aren't installed are counted but not checked again. The whole file was checked before it was installed.
 - The index would be the better choice if affectd checked every install as it happens. Then many matches would share one load.
