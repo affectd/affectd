@@ -585,7 +585,7 @@ var manyVersionsCases = []struct {
 func TestManyVersions(t *testing.T) {
 	for _, tt := range manyVersionsCases {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			// Not parallel: together the cases can pass the limit on a slow machine.
 			installed, recs := manyVersions(t, tt.ecosystem, 5000, tt.prefix)
 			if tt.prefix != "0." && len(recs) < 10 {
 				t.Errorf("%d records, want a report that is split over many", len(recs))
