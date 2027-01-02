@@ -2,6 +2,7 @@ package campaign
 
 import (
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -70,6 +71,23 @@ func TestParse(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+// TestPacks checks every pack that users are going to get.
+func TestPacks(t *testing.T) {
+	const dir = "../../campaigns"
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if f.Name() == "README.md" {
+			continue
+		}
+		if _, err := Parse(f.Name(), read(t, dir, f.Name())); err != nil {
+			t.Errorf("%s: %v", f.Name(), err)
+		}
 	}
 }
 

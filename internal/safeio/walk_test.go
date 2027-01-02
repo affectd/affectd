@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -157,5 +158,38 @@ func TestSafeIOLinkTarget(t *testing.T) {
 		if got != tt.want || (err != nil) != tt.wantErr {
 			t.Errorf("LinkTarget(%q → %q) = %q, %v; want %q, error %t", tt.name, tt.target, got, err, tt.want, tt.wantErr)
 		}
+	}
+}
+
+func TestSafeIOLstatAndReadDir(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"b", "a"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("four"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close() //nolint:errcheck // read-only
+
+	if info, err := root.Lstat("a"); err != nil || info.Size() != 4 || IsLink(info.Mode()) {
+		t.Errorf("Lstat(a) = %v, %v", info, err)
+	}
+	entries, err := root.ReadDir(".")
+	if err != nil || len(entries) != 2 || entries[0].Name() != "a" || entries[1].Name() != "b" {
+		t.Errorf("ReadDir(.) = %v, %v; want a and b", entries, err)
+	}
+	for _, name := range []string{"missing", "../" + filepath.Base(dir)} {
+		if _, err := root.Lstat(name); err == nil {
+			t.Errorf("Lstat(%q) succeeded", name)
+		}
+		if _, err := root.ReadDir(name); err == nil {
+			t.Errorf("ReadDir(%q) succeeded", name)
+		}
+	}
+	if !IsLink(fs.ModeSymlink) || !IsLink(fs.ModeIrregular) || IsLink(fs.ModeDir) {
+		t.Error("IsLink is wrong about a symlink, a junction or a folder")
 	}
 }

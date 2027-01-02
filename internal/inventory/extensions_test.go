@@ -416,7 +416,7 @@ func TestInventoryExtensionsRoot(t *testing.T) {
 		".vscode/extensions/copied/out", ".vscode/extensions/copied/out/lib",
 		"editor", "editor/extensions",
 	} {
-		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(home, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(home, name)), nil); !errors.Is(err, ErrPackagesRoot) || res != nil {
 			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
 		}
 	}

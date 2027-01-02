@@ -117,6 +117,26 @@ func (r *Root) Open(ctx context.Context, name string, limit int64) (*File, error
 	return &File{ctx: ctx, f: f, name: name, size: size, remaining: limit}, nil
 }
 
+// Lstat describes name, relative to the root, without following it if it is a
+// link itself. Links on the way to it are followed as [Root.Open] does.
+func (r *Root) Lstat(name string) (fs.FileInfo, error) {
+	info, err := r.root.Lstat(name)
+	if err != nil {
+		return nil, pathError("lstat", name, err)
+	}
+	return info, nil
+}
+
+// ReadDir lists the folder name, relative to the root, sorted by name. It
+// follows links as [Root.Open] does.
+func (r *Root) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(r.root.FS(), name)
+	if err != nil {
+		return nil, pathError("readdir", name, err)
+	}
+	return entries, nil
+}
+
 // IsSymlink reports whether name, relative to the root, is itself a symlink or a
 // Windows junction, which Go calls irregular.
 // [Root.Open] follows one that stays inside the root, and [Root.WalkDir]
@@ -126,7 +146,13 @@ func (r *Root) IsSymlink(name string) (bool, error) {
 	if err != nil {
 		return false, pathError("lstat", name, err)
 	}
-	return info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0, nil
+	return IsLink(info.Mode()), nil
+}
+
+// IsLink reports whether a file or directory entry with this mode is a link. Go
+// calls a Windows junction irregular, not a symlink.
+func IsLink(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
 // LinkTarget returns where the symlink name leads, relative to the root. The

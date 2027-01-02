@@ -163,7 +163,12 @@ var (
 // Result.Errors. It returns an error only if root is an installed package or a
 // folder of them, or the walk itself fails, such as when ctx is done or root
 // can't be read.
-func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
+//
+// Scan calls visit, unless it is nil, for root itself and each file, folder and
+// link in it that it could list, with its path as [safeio.Root.WalkDir] gives it. Going
+// through a disk takes far longer than looking at names, so whatever else needs
+// every name shares this walk.
+func Scan(ctx context.Context, root *safeio.Root, visit func(path string, d fs.DirEntry)) (*Result, error) {
 	inPackage, err := inInstalledPackage(root.Name())
 	if err != nil {
 		return nil, fmt.Errorf("inventory: %w", err)
@@ -180,7 +185,7 @@ func Scan(ctx context.Context, root *safeio.Root) (*Result, error) {
 		return nil, err
 	}
 	servers := mcpServers{}
-	res, err := scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors(), mcpExtractors(servers)))
+	res, err := scan(ctx, root, slices.Concat(npm, pypi, extensionExtractors(), mcpExtractors(servers)), visit)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +226,7 @@ func inInstalledPackage(dir string) (bool, error) {
 	return false, nil
 }
 
-func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Result, error) {
+func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor, visit func(path string, d fs.DirEntry)) (*Result, error) {
 	s := scanner{root: root, extractors: exs, found: map[key]map[string]bool{}, npm: npmFolders{}, dists: distFolders{}}
 	err := root.WalkDir(ctx, func(path string, d fs.DirEntry, err error) error {
 		if err != nil && path == "." {
@@ -234,6 +239,9 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 			s.npm.unreadable(path)
 			return nil //nolint:nilerr // the error is kept in s.errors
 		}
+		if visit != nil {
+			visit(path, d)
+		}
 		s.npm.visit(path, d)
 		s.dists.visit(path, d)
 		// Links aren't followed: whatever they point to inside the root is
@@ -244,7 +252,7 @@ func scan(ctx context.Context, root *safeio.Root, exs []ecosystemExtractor) (*Re
 		switch {
 		case d.Type().IsRegular():
 			s.scanFile(ctx, path, d)
-		case isLink(d.Type()):
+		case safeio.IsLink(d.Type()):
 			s.nameExtension(path)
 			if configs, more := linkedMCPConfigs(path); len(configs) > 0 || more {
 				s.scanLinked(ctx, path, d, configs, more)
@@ -286,12 +294,6 @@ func (s *scanner) nameExtension(path string) {
 	for _, p := range namedByFolder(path) {
 		s.add(p, path)
 	}
-}
-
-// isLink reports whether a directory entry of this type is a link. Go calls a
-// Windows junction irregular, not a symlink.
-func isLink(mode fs.FileMode) bool {
-	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0
 }
 
 // skipLink reports the link at path if it can hide packages or extensions.

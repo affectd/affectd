@@ -275,7 +275,7 @@ func TestInventoryPackagesRootBehindLink(t *testing.T) {
 	writeLinks(t, dir, map[string]string{"link": "node_modules/evil", "here": "."})
 	t.Chdir(filepath.Join(dir, "here"))
 	for _, name := range []string{dir + "/link/..", "link/..", "link/../evil", "./link"} {
-		if res, err := Scan(t.Context(), openRoot(t, name)); !errors.Is(err, ErrPackagesRoot) || res != nil {
+		if res, err := Scan(t.Context(), openRoot(t, name), nil); !errors.Is(err, ErrPackagesRoot) || res != nil {
 			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
 		}
 	}

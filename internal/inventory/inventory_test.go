@@ -24,7 +24,7 @@ func openRoot(t testing.TB, dir string) *safeio.Root {
 
 func scanDir(t testing.TB, dir string) *Result {
 	t.Helper()
-	res, err := Scan(t.Context(), openRoot(t, dir))
+	res, err := Scan(t.Context(), openRoot(t, dir), nil)
 	if err != nil {
 		t.Fatalf("Scan(%s) error = %v", dir, err)
 	}
@@ -186,7 +186,7 @@ func TestInventoryNpmLockfileLimits(t *testing.T) {
 func TestInventoryNpmCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := Scan(ctx, openRoot(t, filepath.Join("..", "..", "testdata", "fixtures", "npm-project")))
+	_, err := Scan(ctx, openRoot(t, filepath.Join("..", "..", "testdata", "fixtures", "npm-project")), nil)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("Scan(cancelled) error = %v, want context.Canceled", err)
 	}
@@ -280,7 +280,7 @@ func TestInventoryRootInsidePackage(t *testing.T) {
 		"lib/site-packages/evil/lib", "lib/dist-packages/evil/a/b",
 	} {
 		fakemachine.WriteFiles(t, dir, map[string]string{name + "/requirements.txt": "six==1.16.0\n"})
-		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name)), nil); !errors.Is(err, ErrPackagesRoot) || res != nil {
 			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
 		}
 	}

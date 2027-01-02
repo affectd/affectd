@@ -17,6 +17,8 @@ import (
 
 	"github.com/google/osv-scalibr/extractor/filesystem"
 	scalibrinv "github.com/google/osv-scalibr/inventory"
+
+	"github.com/affectd/affectd/internal/safeio"
 )
 
 // MCPServer is an MCP server that an AI tool is configured to start or to
@@ -245,7 +247,7 @@ func (m mcpConfig) FileRequired(api filesystem.FileAPI) bool {
 		return false
 	}
 	info, err := api.Stat()
-	return (err == nil && isLink(info.Mode())) == (m.links != nil)
+	return (err == nil && safeio.IsLink(info.Mode())) == (m.links != nil)
 }
 
 func (m mcpConfig) Extract(ctx context.Context, input *filesystem.ScanInput) (scalibrinv.Inventory, error) {

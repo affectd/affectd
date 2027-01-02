@@ -72,7 +72,7 @@ func TestInventoryExtractorFailures(t *testing.T) {
 			}}, NPM, 1 << 20},
 	}
 
-	res, err := scan(t.Context(), openRoot(t, dir), exs)
+	res, err := scan(t.Context(), openRoot(t, dir), exs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestInventoryCancelledDuringLastFile(t *testing.T) {
 			return found("partial"), nil
 		}}, NPM, 1 << 20}}
 
-	res, err := scan(ctx, openRoot(t, dir), exs)
+	res, err := scan(ctx, openRoot(t, dir), exs, nil)
 	if !errors.Is(err, context.Canceled) || res != nil {
 		t.Errorf("scan = %v, %v; want no result and context.Canceled", res, err)
 	}
@@ -238,7 +238,7 @@ func TestInventoryStoppedEarly(t *testing.T) {
 			return found("ok"), err
 		}}, NPM, 1 << 20}}
 
-	res, err := scan(t.Context(), openRoot(t, dir), exs)
+	res, err := scan(t.Context(), openRoot(t, dir), exs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

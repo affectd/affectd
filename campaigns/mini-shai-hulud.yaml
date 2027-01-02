@@ -1,0 +1,209 @@
+# The waves of April and May 2026: SAP, TanStack and @antv. Each one used other
+# file names, so most traces belong to one wave.
+id: mini-shai-hulud
+name: Mini Shai-Hulud
+references:
+  wiz-sap: https://www.wiz.io/blog/mini-shai-hulud-supply-chain-sap-npm
+  snyk-sap: https://snyk.io/blog/bun-based-stealer-hits-sap-cap-js-mbt-npm-packages/
+  stepsecurity-tanstack: https://www.stepsecurity.io/blog/mini-shai-hulud-is-back-a-self-spreading-supply-chain-attack-hits-the-npm-ecosystem
+  wiz-tanstack: https://www.wiz.io/blog/mini-shai-hulud-strikes-again-tanstack-more-npm-packages-compromised
+  snyk-tanstack: https://snyk.io/blog/tanstack-npm-packages-compromised/
+  socket-tanstack: https://socket.dev/blog/tanstack-npm-packages-compromised-mini-shai-hulud-supply-chain-attack
+  safedep-antv: https://safedep.io/blog/mini-shai-hulud-strikes-again-314-npm-packages-compromised
+  wiz-antv: https://www.wiz.io/blog/mini-shai-hulud-teampcp-hits-antv-supply-chain
+  threatlocker-antv: https://www.threatlocker.com/resources/blog/reverse-shai-hulud-supply-chain-compromise-impacts-antv-packages.html
+  microsoft-antv: https://www.microsoft.com/en-us/security/blog/2026/05/20/mini-shai-hulud-compromised-antv-npm-packages-enable-ci-cd-credential-theft/
+traces:
+  # gh-token-monitor checks a stolen token every minute, and wipes the home
+  # folder when the token stops working.
+  - in: home
+    os: [macos]
+    path: Library/LaunchAgents/com.user.gh-token-monitor.plist
+    change: created
+    persistence: true
+    sources: [stepsecurity-tanstack, wiz-tanstack, snyk-tanstack, threatlocker-antv]
+  - in: home
+    os: [linux]
+    path: .config/systemd/user/gh-token-monitor.service
+    change: created
+    persistence: true
+    sources: [stepsecurity-tanstack, wiz-tanstack, snyk-tanstack, threatlocker-antv]
+  - in: home
+    os: [macos, linux]
+    path: .local/bin/gh-token-monitor.sh
+    change: created
+    persistence: true
+    sources: [stepsecurity-tanstack, snyk-tanstack, safedep-antv, threatlocker-antv]
+  # Holds the stolen token.
+  - in: home
+    os: [macos, linux]
+    path: .config/gh-token-monitor/
+    change: created
+    sources: [stepsecurity-tanstack, threatlocker-antv]
+
+  # kitty-monitor runs commands that the attacker publishes on GitHub. It has
+  # nothing to do with the kitty terminal, but uses that program's folder.
+  - in: home
+    os: [macos]
+    path: Library/LaunchAgents/com.user.kitty-monitor.plist
+    change: created
+    persistence: true
+    sources: [safedep-antv, wiz-antv, threatlocker-antv]
+  - in: home
+    os: [linux]
+    path: .config/systemd/user/kitty-monitor.service
+    change: created
+    persistence: true
+    sources: [safedep-antv, wiz-antv, threatlocker-antv]
+  - in: home
+    os: [macos, linux]
+    path: .local/share/kitty/cat.py
+    change: created
+    sha256: [fb5c97557230a27460fdab01fafcfabeaa49590bafd5b6ef30501aa9e0a51142]
+    persistence: true
+    sources: [wiz-antv, microsoft-antv]
+
+  # Copies of the malware for Claude Code and Codex.
+  - in: home
+    path: .claude/package/index.js
+    change: created
+    sha256: [a68dd1e6a6e35ec3771e1f94fe796f55dfe65a2b94560516ff4ac189390dfa1c]
+    persistence: true
+    sources: [safedep-antv, microsoft-antv]
+  - in: home
+    path: .codex/package/index.js
+    change: created
+    sha256: [a68dd1e6a6e35ec3771e1f94fe796f55dfe65a2b94560516ff4ac189390dfa1c]
+    persistence: true
+    sources: [safedep-antv, microsoft-antv]
+
+  # Editor hooks: they run the malware when the project is opened.
+  - in: project
+    path: .claude/settings.json
+    change: edited
+    contains: [node .vscode/setup.mjs]
+    persistence: true
+    sources: [wiz-sap, stepsecurity-tanstack]
+  - in: project
+    path: .claude/settings.json
+    change: edited
+    contains: [node .claude/setup.mjs]
+    persistence: true
+    sources: [safedep-antv]
+  - in: project
+    path: .vscode/tasks.json
+    change: edited
+    contains: [node .claude/setup.mjs]
+    persistence: true
+    sources: [wiz-sap, stepsecurity-tanstack, safedep-antv]
+  - in: project
+    path: .claude/setup.mjs
+    change: created
+    sha256: [4066781fa830224c8bbcc3aa005a396657f9c8f9016f9a64ad44a9d7f5f45e34]
+    persistence: true
+    sources: [wiz-sap]
+  - in: project
+    path: .vscode/setup.mjs
+    change: created
+    sha256: [4066781fa830224c8bbcc3aa005a396657f9c8f9016f9a64ad44a9d7f5f45e34]
+    persistence: true
+    sources: [wiz-sap]
+  - in: project
+    path: .claude/router_runtime.js
+    change: created
+    persistence: true
+    sources: [stepsecurity-tanstack, snyk-tanstack, socket-tanstack]
+  - in: project
+    path: .claude/execution.js
+    change: created
+    sha256:
+      - eb6eb4154b03ec73218727dc643d26f4e14dfda2438112926bb5daf37ae8bcdb
+      - 6f933d00b7d05678eb43c90963a80b8947c4ae6830182f89df31da9f568fea95
+      - 80a3d2877813968ef847ae73b5eeeb70b9435254e74d7f07d8cf4057f0a710ac
+    persistence: true
+    sources: [wiz-sap]
+  - in: project
+    path: .claude/index.js
+    change: created
+    sha256: [a68dd1e6a6e35ec3771e1f94fe796f55dfe65a2b94560516ff4ac189390dfa1c]
+    persistence: true
+    sources: [safedep-antv, microsoft-antv]
+
+  # Workflows that send every secret of the repository to the attacker.
+  - in: project
+    path: .github/workflows/codeql_analysis.yml
+    change: created
+    contains: ["VARIABLE_STORE: ${{ toJSON(secrets) }}"]
+    persistence: true
+    sources: [stepsecurity-tanstack]
+  - in: project
+    path: .github/workflows/codeql.yml
+    change: created
+    contains: ["toJSON(secrets)", format-results.txt]
+    persistence: true
+    sources: [safedep-antv]
+  - in: project
+    path: .github/workflows/format-check.yml
+    change: created
+    contains: ["toJSON(secrets)", format-results.txt]
+    persistence: true
+    sources: [snyk-sap]
+
+  # The malware in installed packages.
+  - in: node_modules
+    path: "*/router_init.js"
+    change: created
+    sha256:
+      - ab4fcadaec49c03278063dd269ea5eef82d24f2124a8e15d7b90f2fa8601266c
+      - 2ec78d556d696e208927cc503d48e4b5eb56b31abc2870c2ed2e98d6be27fc96
+    sources: [wiz-tanstack, socket-tanstack]
+  - in: node_modules
+    path: "@*/*/router_init.js"
+    change: created
+    sha256:
+      - ab4fcadaec49c03278063dd269ea5eef82d24f2124a8e15d7b90f2fa8601266c
+      - 2ec78d556d696e208927cc503d48e4b5eb56b31abc2870c2ed2e98d6be27fc96
+    sources: [wiz-tanstack, socket-tanstack]
+  - in: node_modules
+    path: "*/setup.mjs"
+    change: created
+    sha256:
+      - 4066781fa830224c8bbcc3aa005a396657f9c8f9016f9a64ad44a9d7f5f45e34
+      - 2258284d65f63829bd67eaba01ef6f1ada2f593f9bbe41678b2df360bd90d3df
+    sources: [wiz-sap, wiz-tanstack]
+  - in: node_modules
+    path: "@*/*/setup.mjs"
+    change: created
+    sha256:
+      - 4066781fa830224c8bbcc3aa005a396657f9c8f9016f9a64ad44a9d7f5f45e34
+      - 2258284d65f63829bd67eaba01ef6f1ada2f593f9bbe41678b2df360bd90d3df
+    sources: [wiz-sap, wiz-tanstack]
+
+  # Downloaded by the Python packages.
+  - in: temp
+    os: [linux]
+    path: transformers.pyz
+    change: created
+    sources: [socket-tanstack]
+response:
+  remove_persistence:
+    - "Don't revoke or delete any token yet. The attack can wipe your home folder when a token stops working."
+    - "Close VS Code, Claude Code and Codex. Opening an affected project starts the attack again."
+    - "On macOS, stop both programs: launchctl unload ~/Library/LaunchAgents/com.user.gh-token-monitor.plist and launchctl unload ~/Library/LaunchAgents/com.user.kitty-monitor.plist. An error for a file that isn't there is fine."
+    - "On Linux, stop both programs: systemctl --user disable --now gh-token-monitor.service and systemctl --user disable --now kitty-monitor.service. An error for a service that isn't there is fine."
+    - "Delete the startup files, scripts and folders that affectd found in your home folder. Keep the rest of ~/.local/share/kitty if you use the kitty terminal."
+    - "In each affected project, remove the hook from .claude/settings.json and the task from .vscode/tasks.json, and delete the scripts that affectd found next to them."
+    - "Delete the workflows that affectd found, on every branch. Otherwise they send the attacker your new secrets too."
+    - "Restart the computer, because the attack also runs in the background. Then check that nothing came back: pgrep -fl 'gh-token-monitor|kitty/cat.py' prints nothing."
+  revoke_credentials:
+    - "Only after the steps above, revoke every npm and GitHub token that was on this machine, and any that you don't know."
+    - "Replace your SSH keys and your cloud, Kubernetes and Vault credentials, and the secrets of every repository that you can write to."
+  look_for_abuse:
+    - "Look for npm releases of your packages that you didn't make."
+    - "Look in your GitHub account for public repositories that you didn't make, with the description A Mini Shai-Hulud has Appeared, or niagA oG eW ereH :duluH-iahS."
+    - "Look in your repositories for commits and branches that you didn't make, and for the workflows codeql_analysis.yml, codeql.yml and format-check.yml. Check on all branches."
+  clean_up:
+    - "Change the affected packages to a safe version, delete node_modules, and install again with scripts turned off: npm ci --ignore-scripts."
+  verify:
+    - "Run pgrep -fl 'gh-token-monitor|kitty/cat.py' again. It should print nothing."
+    - "Scan again. There should be no findings."

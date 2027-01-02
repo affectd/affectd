@@ -321,7 +321,7 @@ func TestInventoryPyPIPackagesRoot(t *testing.T) {
 		"lib/site-packages", "lib/site-packages/pkg", "lib/Dist-Packages", "lib/Dist-Packages/evil-6.6.6.dist-info",
 		"src/evil.egg-info", "src/evil-6.6.6-py3.12.egg", "src/evil-6.6.6-py3.12.egg/EGG-INFO",
 	} {
-		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name))); !errors.Is(err, ErrPackagesRoot) || res != nil {
+		if res, err := Scan(t.Context(), openRoot(t, filepath.Join(dir, name)), nil); !errors.Is(err, ErrPackagesRoot) || res != nil {
 			t.Errorf("Scan(%s) = %v, %v; want no result and ErrPackagesRoot", name, res, err)
 		}
 	}
