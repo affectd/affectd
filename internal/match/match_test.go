@@ -104,7 +104,7 @@ func find(tb testing.TB, res *inventory.Result, recs ...*datapb.Record) []store.
 // returns the findings with where their packages are.
 func findSaved(t *testing.T, res *inventory.Result, recs ...*datapb.Record) []store.LocatedFinding {
 	t.Helper()
-	s := openStore(t)
+	s := openStore(t, t.TempDir())
 	replaceInventory(t, s, res)
 	if err := Update(t.Context(), s, dataDir(t, datatest.File(t, 1, recs...))); err != nil {
 		t.Fatal(err)
@@ -149,7 +149,12 @@ func fixtureReports() []*datapb.Record {
 
 func scan(t *testing.T, fixture string) *inventory.Result {
 	t.Helper()
-	root, err := safeio.OpenRoot(filepath.Join("..", "..", "testdata", "fixtures", fixture))
+	return scanDir(t, filepath.Join("..", "..", "testdata", "fixtures", fixture))
+}
+
+func scanDir(t *testing.T, dir string) *inventory.Result {
+	t.Helper()
+	root, err := safeio.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,9 +349,9 @@ func TestMatchWithdrawn(t *testing.T) {
 	}
 }
 
-func openStore(tb testing.TB) *store.Store {
+func openStore(tb testing.TB, dir string) *store.Store {
 	tb.Helper()
-	s, err := store.Open(tb.Context(), tb.TempDir())
+	s, err := store.Open(tb.Context(), dir)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -377,7 +382,7 @@ func snapshot(tb testing.TB, s *store.Store) store.Snapshot {
 // From a scan to the saved findings, and through two data updates without another
 // scan.
 func TestUpdate(t *testing.T) {
-	s := openStore(t)
+	s := openStore(t, t.TempDir())
 	dir := dataDir(t, datatest.File(t, 100, datatest.Record("npm", "other")))
 	if err := Update(t.Context(), s, dir); !errors.Is(err, store.ErrNoScan) {
 		t.Errorf("Update without a scan = %v, want ErrNoScan", err)
@@ -418,6 +423,47 @@ func TestUpdate(t *testing.T) {
 	stealer.Withdrawn = 250
 	update("one is withdrawn", 300, []store.LocatedFinding{stealer},
 		withdraw(report("MAL-0000-1", inventory.NPM, "fake-stealer"), 250))
+}
+
+// A package that was installed before anyone reported it is found once the data
+// does, from what the last scan stored. The machine is deleted after the scan, so
+// nothing of it can be read again.
+func TestRetroactiveAlert(t *testing.T) {
+	machine, storeDir := filepath.Join(t.TempDir(), "machine"), t.TempDir()
+	if err := os.CopyFS(machine, os.DirFS(filepath.Join("..", "..", "testdata", "fixtures", "infected-npm"))); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, storeDir)
+	replaceInventory(t, s, scanDir(t, machine))
+	dir := dataDir(t, datatest.File(t, 100, datatest.Record("npm", "other")))
+	if err := Update(t.Context(), s, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot(t, s); got.Scan.DataTime != 100 || len(got.Findings) != 0 {
+		t.Fatalf("before the report: data of %d and findings %+v, want 100 and none", got.Scan.DataTime, got.Findings)
+	}
+
+	if err := os.RemoveAll(machine); err != nil {
+		t.Fatal(err)
+	}
+	newer := datatest.File(t, 200, report("MAL-0000-1", inventory.NPM, "fake-stealer", every("openssf")))
+	if err := os.WriteFile(filepath.Join(dir, data.FileName), newer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil { // as when the service restarts
+		t.Fatal(err)
+	}
+	s = openStore(t, storeDir)
+	if err := Update(t.Context(), s, dir); err != nil {
+		t.Fatal(err)
+	}
+	want := []store.LocatedFinding{{
+		Finding:   store.Finding{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-stealer", Version: "4.2.0", Report: "MAL-0000-1", Source: "openssf"},
+		Locations: []string{"node_modules/fake-stealer/package.json", "package-lock.json"},
+	}}
+	if got := snapshot(t, s); got.Scan.DataTime != 200 || !reflect.DeepEqual(got.Findings, want) {
+		t.Errorf("after the report: data of %d and findings %+v\nwant 200 and %+v", got.Scan.DataTime, got.Findings, want)
+	}
 }
 
 // listedBy returns the versions that a lists.
@@ -933,7 +979,7 @@ func BenchmarkMatch(b *testing.B) {
 // inventory from the store and saving the findings.
 func BenchmarkRematch(b *testing.B) {
 	dir, installed := benchmarkMachine(b)
-	s := openStore(b)
+	s := openStore(b, b.TempDir())
 	replaceInventory(b, s, &inventory.Result{Packages: installed})
 	b.ReportAllocs()
 	for b.Loop() {

@@ -110,7 +110,7 @@
       "depends_on": [
         "F09-match-malicious"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F12-replay-mini-shai-hulud",
