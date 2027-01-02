@@ -296,14 +296,17 @@ func (e event) proto() *datapb.Event {
 // merge returns one record for one vulnerability from the records of the reports
 // about it. The order of the affected versions follows decision 0005 and
 // .claude/rules/matching.md. The vulnerability is withdrawn only if every report
-// is, because databases also withdraw duplicates (decision 0018).
+// is, because databases also withdraw duplicates (decision 0018). Then each stays a
+// record of its own, because a device can have a finding under any of their IDs.
 //
 // Whatever doesn't fit in one message stays a record of its own: telling a user
 // twice is better than not telling them.
 func merge(reports []*datapb.Record) []*datapb.Record {
-	if live := slices.DeleteFunc(slices.Clone(reports), func(r *datapb.Record) bool { return r.GetWithdrawn() != 0 }); len(live) > 0 {
-		reports = live
+	live := slices.DeleteFunc(slices.Clone(reports), func(r *datapb.Record) bool { return r.GetWithdrawn() != 0 })
+	if len(live) == 0 {
+		return reports
 	}
+	reports = live
 	slices.SortStableFunc(reports, func(a, b *datapb.Record) int {
 		return cmp.Or(cmp.Compare(authority(a), authority(b)), cmp.Compare(a.GetId(), b.GetId()))
 	})

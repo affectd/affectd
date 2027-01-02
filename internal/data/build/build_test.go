@@ -292,6 +292,18 @@ func TestBuildReports(t *testing.T) {
 			want: []string{`{"id":"GHSA-a","aliases":["CVE-2026-1000"],"kind":"KIND_EXPLOITED_VULNERABILITY","ecosystem":"npm","name":"x","withdrawn":"1797811200","exploited":[{"source":"cisa-kev","reportedAt":"1796083200"}]}`},
 		},
 		{
+			// A device can have a finding from any of them, and looks for its ID.
+			name: "withdrawn reports of one vulnerability stay apart",
+			pypi: map[string]string{
+				"PYSEC-1.json": `{"id":"PYSEC-1","aliases":["CVE-2026-1000"],"withdrawn":"2026-12-20T00:00:00Z","affected":[{"package":{"ecosystem":"PyPI","name":"lib"},"versions":["1.0"]}]}`,
+				"GHSA-a.json":  `{"id":"GHSA-a","aliases":["CVE-2026-1000"],"withdrawn":"2026-12-21T00:00:00Z","affected":[{"package":{"ecosystem":"PyPI","name":"lib"},"versions":["1.0"]}]}`,
+			},
+			want: []string{
+				`{"id":"GHSA-a","aliases":["CVE-2026-1000"],"kind":"KIND_EXPLOITED_VULNERABILITY","ecosystem":"PyPI","name":"lib","withdrawn":"1797811200","exploited":[{"source":"cisa-kev","reportedAt":"1796083200"}]}`,
+				`{"id":"PYSEC-1","aliases":["CVE-2026-1000"],"kind":"KIND_EXPLOITED_VULNERABILITY","ecosystem":"PyPI","name":"lib","withdrawn":"1797724800","exploited":[{"source":"cisa-kev","reportedAt":"1796083200"}]}`,
+			},
+		},
+		{
 			name: "left out: not exploited, and databases that NOTICE doesn't list",
 			npm: map[string]string{
 				"GHSA-a.json": `{"id":"GHSA-a","aliases":["CVE-2026-9"],"affected":[{"package":` + evil + `,"versions":["1.0"]}]}`,

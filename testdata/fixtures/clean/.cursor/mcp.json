@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "another-ecosystem": { "command": "uvx", "args": ["fake-stealer"] },
+    "fixed-version": { "command": "uvx", "args": ["fake-agent-server==1.9.2"] },
+    "good-version": { "command": "npx", "args": ["-y", "fake-colors@5.6.0"] },
+    "not-a-launcher": { "command": "node", "args": ["fake-stealer"] },
+    "remote": { "url": "https://mcp.example.com/fake-stealer" }
+  }
+}

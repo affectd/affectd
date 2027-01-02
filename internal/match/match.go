@@ -1,9 +1,11 @@
-// Package match finds the installed packages that the threat data reports. It is
-// deterministic: the same packages and data always give the same findings, and
-// nothing but the data can clear one (decision 0008).
+// Package match finds the packages in the inventory that the threat data reports:
+// those that are installed, and those that MCP servers ask for. It is
+// deterministic: the findings that stand depend only on the inventory and the data,
+// and nothing else can clear one (decision 0008). Those from before only decide
+// which withdrawn ones are kept.
 //
 // It reads the data file once for each match, and decodes only the reports about
-// packages that are installed (decision 0019).
+// packages in the inventory (decision 0019).
 //
 // Names, versions and report IDs are attacker-written. Strip control and
 // invisible characters before display.
@@ -19,49 +21,45 @@ import (
 	"github.com/affectd/affectd/internal/data"
 	"github.com/affectd/affectd/internal/data/datapb"
 	"github.com/affectd/affectd/internal/inventory"
+	"github.com/affectd/affectd/internal/store"
 )
 
-// Finding is an installed version of a package that a report is about.
-type Finding struct {
-	// Kind tells whether the package is malicious itself, or has a vulnerability
-	// that attackers are using.
-	Kind datapb.Kind
-	// Ecosystem, Name and Version are the installed package's, as in
-	// [inventory.Package], so Version is empty if it isn't known.
-	Ecosystem inventory.Ecosystem
-	Name      string
-	Version   string
-	// Report is the report's ID, such as MAL-2025-1234 or GHSA-abcd-1234-efgh.
-	Report string
-	// Source is the first source that lists this version, or that can.
-	Source string
-	// VersionUnclear means that only some versions are affected, and it can't be
-	// told whether the installed one is, because its version or theirs isn't known
-	// or can't be read. The user has to check.
-	VersionUnclear bool
-	// SourcesDisagree means that another source doesn't list this version.
-	SourcesDisagree bool
+// Update matches the inventory in s with the data file in dir, and saves the
+// findings in s. There is one for each package and each report that says it is
+// malicious or has an exploited vulnerability, sorted by package and report. If a
+// report was withdrawn, the finding from it is marked, and it goes when the package
+// does. One whose report is gone from the data, or no longer lists the version, goes
+// at once.
+//
+// A server whose package isn't known can't be matched. No finding says so, so it
+// must be shown as unknown and never as safe.
+//
+// If Update returns an error, the findings in s are as they were. The error wraps
+// [store.ErrNoScan] if nothing was scanned yet, fs.ErrNotExist if there is no data
+// file yet, and [data.ErrInvalid] if it is damaged.
+func Update(ctx context.Context, s *store.Store, dir string) error {
+	return s.UpdateFindings(ctx, func(packages []inventory.Package, servers []inventory.MCPServer, previous []store.Finding) (store.Match, error) {
+		return matchAll(ctx, dir, packages, servers, previous)
+	})
 }
 
-// Find returns a finding for each installed package and each report in the data
-// file in dir that says it is malicious or has an exploited vulnerability, sorted
-// by package and report. A withdrawn report gives none.
-//
-// If it returns an error, there are no findings, and that says nothing about the
-// packages. The error wraps fs.ErrNotExist if there is no data file yet, and
-// [data.ErrInvalid] if it is damaged.
-func Find(ctx context.Context, dir string, installed []inventory.Package) ([]Finding, error) {
-	byName := installedVersions{}
-	for _, p := range installed {
-		byName.add(p)
+// matchAll is Update without the store. previous are the findings so far.
+func matchAll(ctx context.Context, dir string, packages []inventory.Package, servers []inventory.MCPServer, previous []store.Finding) (store.Match, error) {
+	installed := installedVersions{}
+	for _, p := range packages {
+		installed.add(p.Ecosystem, p.Name, p.Version)
+	}
+	seen := map[inventory.MCPPackage]bool{} // any number of servers can ask for one package
+	for i := range servers {
+		if p := servers[i].Package; p.Name != "" && !seen[p] {
+			seen[p] = true
+			installed.add(p.Ecosystem, p.Name, p.Version)
+		}
 	}
 	reports := map[reportKey]*packageReport{}
-	_, err := data.ReadWanted(ctx, dir, byName.wanted, func(r *datapb.Record) error {
-		if r.GetWithdrawn() != 0 {
-			return nil
-		}
+	header, err := data.ReadWanted(ctx, dir, installed.wanted, func(r *datapb.Record) error {
 		ecosystem := inventoryEcosystem(r.GetEcosystem())
-		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId(), r.GetKind()}
+		key := reportKey{ecosystem, ecosystem.Normalize(r.GetName()), r.GetId(), kinds[r.GetKind()]}
 		if reports[key] == nil {
 			reports[key] = &packageReport{}
 		}
@@ -69,17 +67,21 @@ func Find(ctx context.Context, dir string, installed []inventory.Package) ([]Fin
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("match: %w", err)
+		return store.Match{}, fmt.Errorf("match: %w", err)
 	}
-	var findings []Finding
+	known := make(map[findingKey]store.Finding, len(previous))
+	for _, f := range previous {
+		known[findingKey{reportKey{f.Ecosystem, f.Name, f.Report, f.Kind}, f.Version}] = f
+	}
+	var findings []store.Finding
 	for key, r := range reports {
-		found, err := r.findings(ctx, key, byName[key.ecosystem][key.name])
+		found, err := r.findings(ctx, key, installed[key.ecosystem][key.name], known)
 		if err != nil {
-			return nil, fmt.Errorf("match: %w", err)
+			return store.Match{}, fmt.Errorf("match: %w", err)
 		}
 		findings = append(findings, found...)
 	}
-	slices.SortFunc(findings, func(f, g Finding) int {
+	slices.SortFunc(findings, func(f, g store.Finding) int {
 		return cmp.Or(
 			cmp.Compare(f.Ecosystem, g.Ecosystem),
 			strings.Compare(f.Name, g.Name),
@@ -88,10 +90,18 @@ func Find(ctx context.Context, dir string, installed []inventory.Package) ([]Fin
 			cmp.Compare(f.Kind, g.Kind),
 		)
 	})
-	return slices.Compact(findings), nil // a package can be installed in several places
+	// A package can be installed, and a server can ask for it too.
+	return store.Match{DataTime: header.GetGeneratedAt(), Findings: slices.Compact(findings)}, nil
 }
 
-// installedVersions holds the installed versions of each package by its name.
+// kinds has every kind of record that internal/data passes on.
+var kinds = map[datapb.Kind]store.Kind{
+	datapb.Kind_KIND_MALICIOUS:               store.Malicious,
+	datapb.Kind_KIND_EXPLOITED_VULNERABILITY: store.Exploited,
+}
+
+// installedVersions holds the versions of each package by its name: those that are
+// installed, and those that an MCP server asks for and may install when it starts.
 type installedVersions map[inventory.Ecosystem]map[string][]installedVersion
 
 type installedVersion struct {
@@ -99,11 +109,11 @@ type installedVersion struct {
 	parsed *version // nil until there is a report about the package
 }
 
-func (i installedVersions) add(p inventory.Package) {
-	if i[p.Ecosystem] == nil {
-		i[p.Ecosystem] = map[string][]installedVersion{}
+func (i installedVersions) add(ecosystem inventory.Ecosystem, name, version string) {
+	if i[ecosystem] == nil {
+		i[ecosystem] = map[string][]installedVersion{}
 	}
-	i[p.Ecosystem][p.Name] = append(i[p.Ecosystem][p.Name], installedVersion{text: p.Version})
+	i[ecosystem][name] = append(i[ecosystem][name], installedVersion{text: version})
 }
 
 // wanted reports whether a version of the package is installed.
@@ -127,12 +137,21 @@ func inventoryEcosystem(reported string) inventory.Ecosystem {
 type reportKey struct {
 	ecosystem inventory.Ecosystem
 	name, id  string
-	kind      datapb.Kind
+	kind      store.Kind
+}
+
+// findingKey tells the findings apart.
+type findingKey struct {
+	reportKey
+	version string
 }
 
 // packageReport is what the data file says about a package under one ID.
 type packageReport struct {
 	sources []*source // in the order of the data file
+	// withdrawn is when a record of the report was withdrawn, or 0. Others can
+	// still stand, because the two registries of editor extensions count as one.
+	withdrawn int64
 }
 
 type source struct {
@@ -141,6 +160,10 @@ type source struct {
 }
 
 func (r *packageReport) add(ecosystem inventory.Ecosystem, rec *datapb.Record) {
+	if rec.GetWithdrawn() != 0 {
+		r.withdrawn = rec.GetWithdrawn()
+		return
+	}
 	for _, a := range rec.GetAffected() {
 		i := slices.IndexFunc(r.sources, func(s *source) bool { return s.name == a.GetSource() })
 		if i < 0 {
@@ -152,12 +175,13 @@ func (r *packageReport) add(ecosystem inventory.Ecosystem, rec *datapb.Record) {
 }
 
 // findings returns a finding for each of the installed versions that a source
-// lists or may list. It parses those that aren't yet.
-func (r *packageReport) findings(ctx context.Context, key reportKey, installed []installedVersion) ([]Finding, error) {
+// lists or may list. For the others it returns the one in known, marked, if the
+// report was withdrawn. It parses the versions that aren't yet.
+func (r *packageReport) findings(ctx context.Context, key reportKey, installed []installedVersion, known map[findingKey]store.Finding) ([]store.Finding, error) {
 	for _, s := range r.sources {
 		s.listed.finish()
 	}
-	var findings []Finding
+	var findings []store.Finding
 	for i := range installed {
 		// A lockfile can name tens of thousands of versions.
 		if err := ctx.Err(); err != nil {
@@ -168,7 +192,7 @@ func (r *packageReport) findings(ctx context.Context, key reportKey, installed [
 			v.parsed = newVersion(key.ecosystem, v.text)
 		}
 		if worst, by, disagree := r.judge(v.parsed); worst != unaffected {
-			findings = append(findings, Finding{
+			findings = append(findings, store.Finding{
 				Kind:            key.kind,
 				Ecosystem:       key.ecosystem,
 				Name:            key.name,
@@ -178,6 +202,9 @@ func (r *packageReport) findings(ctx context.Context, key reportKey, installed [
 				VersionUnclear:  worst == unclear,
 				SourcesDisagree: disagree,
 			})
+		} else if f, ok := known[findingKey{key, v.text}]; ok && r.withdrawn != 0 {
+			f.Withdrawn = r.withdrawn
+			findings = append(findings, f)
 		}
 	}
 	return findings, nil

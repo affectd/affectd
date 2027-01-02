@@ -90,7 +90,7 @@
         "F07-store",
         "F08-data-verify"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F10-match-exploited",
@@ -100,7 +100,7 @@
       "depends_on": [
         "F09-match-malicious"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F11-retroactive",

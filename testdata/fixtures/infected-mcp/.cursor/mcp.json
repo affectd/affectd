@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "any-version": { "command": "npx", "args": ["-y", "fake-stealer"] },
+    "bad-version": { "command": "npx", "args": ["-y", "fake-colors@5.6.1"] },
+    "exploited": { "command": "uvx", "args": ["fake-agent-server==1.9.0"] },
+    "same-package": { "command": "npx", "args": ["fake-colors@5.6.1", "--token", "FAKE-mcp-token-0000"] },
+    "unclear-version": { "command": "npx", "args": ["fake-debug@latest"] },
+    "unknown-package": { "command": "npx", "args": ["--fake-option", "fake-stealer"] }
+  }
+}
