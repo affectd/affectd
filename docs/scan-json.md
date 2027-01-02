@@ -1,6 +1,6 @@
 # The JSON report
 
-This describes the JSON form of affectd's report, for scripts that read it. It is written by `internal/report`, and [this is an example](../testdata/golden/scan-infected-npm.json).
+This describes what `affectd scan --json` prints, for scripts that read it. [This is an example](../testdata/golden/scan-infected-npm.json).
 
 ```json
 {

@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/affectd/affectd/internal/data"
-	"github.com/affectd/affectd/internal/data/datapb"
 	"github.com/affectd/affectd/internal/data/datatest"
 	"github.com/affectd/affectd/internal/display"
 	"github.com/affectd/affectd/internal/inventory"
@@ -55,14 +54,7 @@ func scanned(t *testing.T, fixture string) *store.Snapshot {
 	if err := s.ReplaceInventory(t.Context(), "/home/fake-user", finished, res); err != nil {
 		t.Fatal(err)
 	}
-	malicious := func(id, name string, versions ...string) *datapb.Record {
-		a := &datapb.Affected{Source: "openssf", Versions: versions}
-		if len(versions) == 0 {
-			a.Ranges = []*datapb.Range{{Type: datapb.RangeType_RANGE_TYPE_SEMVER, Events: []*datapb.Event{{Event: &datapb.Event_Introduced{Introduced: "0"}}}}}
-		}
-		return &datapb.Record{Id: id, Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: "npm", Name: name, Affected: []*datapb.Affected{a}}
-	}
-	file := datatest.File(t, built, malicious("MAL-0000-1", "fake-stealer"), malicious("MAL-0000-2", "fake-colors", "5.6.1"), malicious("MAL-0000-5", "fake-git-dep", "2.0.0"))
+	file := datatest.File(t, built, datatest.Malicious("MAL-0000-1", "fake-stealer"), datatest.Malicious("MAL-0000-2", "fake-colors", "5.6.1"), datatest.Malicious("MAL-0000-5", "fake-git-dep", "2.0.0"))
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, data.FileName), file, 0o600); err != nil {
 		t.Fatal(err)

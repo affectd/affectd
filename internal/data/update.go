@@ -76,7 +76,7 @@ func NewUpdater(dir string) (*Updater, error) {
 // ErrInvalid or ErrOlder; a network failure wraps none of them. Whatever
 // happens, the installed copy stays in place unless a checked file replaces it.
 func (u *Updater) Update(ctx context.Context) (bool, error) {
-	if err := privateDir(u.dir); err != nil {
+	if err := PrivateDir(u.dir); err != nil {
 		return false, err
 	}
 	u.removeStaleTemps(ctx)
@@ -274,11 +274,11 @@ func checkRedirect(base, target *url.URL, requests int) error {
 	return nil
 }
 
-// privateDir creates dir if needed and takes away other accounts' access to
+// PrivateDir creates dir if needed and takes away other accounts' access to
 // it, which MkdirAll doesn't do for a directory that already exists.
 // Installed data is used without being verified again, so no other account
 // may be able to replace it.
-func privateDir(dir string) error {
+func PrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create the data directory: %w", err)
 	}

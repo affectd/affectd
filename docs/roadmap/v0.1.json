@@ -130,7 +130,7 @@
       "depends_on": [
         "F09-match-malicious"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "F14-local-api",

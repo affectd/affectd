@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 )
 
@@ -16,18 +17,23 @@ var (
 const usage = `Usage: affectd <command>
 
 Commands:
+  scan     Check this machine; "affectd scan --help" lists its options
   version  Print the version and the commit it was built from
   help     Print this help
 `
 
 func main() {
+	slog.SetLogLoggerLevel(slog.LevelWarn) // a report isn't a log
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // run executes the command in args and returns the process exit code: 0 on
-// success, 1 if the output can't be written, and 2 for a usage error, which
-// prints the usage to stderr.
+// success, 1 if it fails or the output can't be written, and 2 for a usage error,
+// which prints the usage to stderr. A scan has one more; see scanUsage.
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "scan" {
+		return runScan(args[1:], stdout, stderr)
+	}
 	command := ""
 	if len(args) == 1 {
 		command = args[0]
@@ -40,11 +46,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, err = io.WriteString(stdout, usage)
 	default:
 		_, _ = io.WriteString(stderr, usage) // stderr is the last place to report a failure
-		return 2
+		return exitUsage
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "affectd: write output: %v\n", err)
-		return 1
+		complain(stderr, fmt.Errorf("write output: %w", err))
+		return exitFailed
 	}
 	return 0
 }

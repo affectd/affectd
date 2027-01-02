@@ -94,6 +94,19 @@ func Record(ecosystem, name string) *datapb.Record {
 	}
 }
 
+// Malicious returns a record that says that these versions of an npm package are
+// malicious, or every version if there are none.
+func Malicious(id, name string, versions ...string) *datapb.Record {
+	affected := &datapb.Affected{Source: "openssf", Versions: versions}
+	if len(versions) == 0 {
+		affected.Ranges = []*datapb.Range{{
+			Type:   datapb.RangeType_RANGE_TYPE_SEMVER,
+			Events: []*datapb.Event{{Event: &datapb.Event_Introduced{Introduced: "0"}}},
+		}}
+	}
+	return &datapb.Record{Id: id, Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: "npm", Name: name, Affected: []*datapb.Affected{affected}}
+}
+
 // File builds a valid file generated at generatedAt (Unix seconds) holding
 // recs, or two placeholder records if none are given.
 func File(t testing.TB, generatedAt int64, recs ...*datapb.Record) []byte {
