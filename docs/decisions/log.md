@@ -20,6 +20,11 @@ Add an entry in the pull request that makes the decision, at the end of its area
 - **Refuse a lockfile that is over its size limit** (26 December 2026, #47). One crafted file mustn't exhaust memory or stall the scan. The scan reports an error and still finds installed packages in `node_modules`, but it misses a large lockfile in a project that isn't installed.
 - **Refuse to scan from inside `node_modules`** (26 December 2026, #47). Installed packages are recognised by their path, so such a scan would find nothing and look clean.
 
+## Storing the scan and the findings
+
+- **A finding doesn't save where its package is** (28 December 2026, #78). The packages' locations and the MCP servers that ask for a package are already stored, so they are looked up when the findings are read, all in one read. We rejected a copy in each finding, which repeats one finding for every server and can be out of date, and a link to a server's row, because every scan replaces those. The cost: another server that starts using a package that is already reported is a new place in that finding, not a new finding.
+- **A scan records the date of the threat data it was matched with** (28 December 2026, #78). Without one, it wasn't matched yet, so having no findings says nothing. We rejected a yes or no, which can't tell that newer data has arrived since.
+
 ## CI and tooling
 
 - **Don't use Allstar** (13 December 2026, #42). OpenSSF retired the hosted app, and its branch-protection check can't read GitHub rulesets. The "Protect main" ruleset covers those rules.
