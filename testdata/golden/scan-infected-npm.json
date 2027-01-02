@@ -1,0 +1,76 @@
+{
+  "format_version": 1,
+  "scan": {
+    "root": "/home/fake-user",
+    "finished_at": 1766000000,
+    "unread": 1
+  },
+  "threat_data": {
+    "built_at": 1765990000
+  },
+  "packages": [
+    {
+      "severity": "compromised",
+      "ecosystem": "npm",
+      "name": "fake-colors",
+      "version": "5.6.1",
+      "reports": [
+        {
+          "id": "MAL-0000-2",
+          "kind": "malicious",
+          "severity": "compromised",
+          "source": "openssf",
+          "sources_disagree": false,
+          "withdrawn_at": 0
+        }
+      ],
+      "locations": [
+        "package-lock.json"
+      ],
+      "mcp_servers": []
+    },
+    {
+      "severity": "compromised",
+      "ecosystem": "npm",
+      "name": "fake-stealer",
+      "version": "4.2.0",
+      "reports": [
+        {
+          "id": "MAL-0000-1",
+          "kind": "malicious",
+          "severity": "compromised",
+          "source": "openssf",
+          "sources_disagree": false,
+          "withdrawn_at": 0
+        }
+      ],
+      "locations": [
+        "node_modules/fake-stealer/package.json",
+        "package-lock.json"
+      ],
+      "mcp_servers": []
+    },
+    {
+      "severity": "unclear",
+      "ecosystem": "npm",
+      "name": "fake-git-dep",
+      "version": "",
+      "reports": [
+        {
+          "id": "MAL-0000-5",
+          "kind": "malicious",
+          "severity": "unclear",
+          "source": "openssf",
+          "sources_disagree": false,
+          "withdrawn_at": 0
+        }
+      ],
+      "locations": [
+        "node_modules/fake-git-dep/package.json"
+      ],
+      "mcp_servers": []
+    }
+  ],
+  "unknown_mcp_servers": [],
+  "unsupported_mcp_servers": []
+}

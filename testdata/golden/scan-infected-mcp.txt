@@ -1,0 +1,16 @@
+COMPROMISED (2)
+  fake-colors 5.6.1 (npm)
+    Reported as malicious: MAL-0000-2
+    In: MCP server "bad-version" in .cursor/mcp.json
+        MCP server "same-package" in .cursor/mcp.json
+  fake-stealer, version unknown (npm)
+    Reported as malicious: MAL-0000-1
+    In: MCP server "any-version" in .cursor/mcp.json
+
+CHECK YOURSELF (1)
+  MCP server "unknown-package" in .cursor/mcp.json
+    Runs a package that affectd can't identify
+
+2 compromised, 0 exploited, 1 to check, 0 withdrawn.
+Scanned /home/fake-user on 17 December 2025, 19:33 UTC.
+Threat data from 17 December 2025, 16:46 UTC.

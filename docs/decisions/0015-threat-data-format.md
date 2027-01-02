@@ -117,6 +117,7 @@ A record with an unknown or unspecified `kind` is skipped, so a later minor vers
 
 - Devices resolve the latest release's tag first, then download the file and its bundle from that release. A release published between the two downloads then can't pair a file with another file's bundle.
 - The bundle is at most 1 MiB. Devices verify it with sigstore-go against Sigstore's public-good trusted root, which is embedded in the binary and refreshed for each release. They make no TUF requests, keep no trust state on disk and work offline.
+- The installed copy keeps its bundle, in a zstd skippable frame before the file as it was published, and is verified again whenever a scan starts.
 - The signing identity must be exactly the data repository's `.github/workflows/build.yml` on `refs/heads/main`, issued by `https://token.actions.githubusercontent.com`, the same identity `data-watch.yml` checks.
 - The builder signs only with signing services (Fulcio, Rekor, the timestamp authority) that the trusted roots in supported releases contain. Moving to a new one waits until the releases that trust it are the supported ones.
 - zstd frames use a window of at most 8 MiB and no long-distance matching, so devices decode with a bounded window. The builder and devices share this setting with the other limits.

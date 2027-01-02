@@ -13,14 +13,13 @@
 // schema, and no error from SQLite is passed on, because its message can quote
 // the file.
 //
-// Three things it can't tell. A program that runs as the user can change or
-// delete rows, which looks like any other write. Damage to the write-ahead log
-// looks like the end of the log, so the last writes can be lost without an
-// error. And the findings may still be those from before the last scan, or none
-// at all, if it wasn't matched yet.
+// Two things it can't tell. A program that runs as the user can change or delete
+// rows, which looks like any other write. And damage to the write-ahead log looks
+// like the end of the log, so the last writes can be lost without an error.
 //
 // Each read sees all of a write or nothing of it, but another process can write
-// between two reads. Those can then be from two scans.
+// between two reads. Those can then be from two scans, so what belongs together is
+// one read, [Store.Snapshot].
 package store
 
 import (
@@ -54,6 +53,8 @@ var (
 	// ErrNoScan means that no scan was stored yet, so nothing is known about
 	// what is installed.
 	ErrNoScan = errors.New("nothing was scanned yet")
+
+	errNoDataTime = errors.New("the match doesn't say which threat data it is from")
 )
 
 // schemaVersion is the database's user_version. Raise it with every change to
@@ -69,11 +70,15 @@ const schemaVersion = 1
 // a package up by its location.
 //
 // The scan is one row, which every inventory replaces along with the rest.
+//
+// A finding doesn't say where its package is, because the inventory does: in the
+// packages' locations and in the servers that name the package.
 const schema = `CREATE TABLE scan (
-	id       INTEGER PRIMARY KEY CHECK (id = 1),
-	root     TEXT NOT NULL,
-	finished INTEGER NOT NULL,
-	unread   INTEGER NOT NULL CHECK (unread >= 0)
+	id        INTEGER PRIMARY KEY CHECK (id = 1),
+	root      TEXT NOT NULL,
+	finished  INTEGER NOT NULL,
+	unread    INTEGER NOT NULL CHECK (unread >= 0),
+	data_time INTEGER NOT NULL
 ) STRICT;
 CREATE TABLE package (
 	id        INTEGER PRIMARY KEY,
@@ -101,6 +106,7 @@ CREATE TABLE finding (
 	report           TEXT NOT NULL,
 	kind             TEXT NOT NULL,
 	source           TEXT NOT NULL,
+	version_unclear  INTEGER NOT NULL,
 	sources_disagree INTEGER NOT NULL,
 	withdrawn        INTEGER NOT NULL
 ) STRICT;
@@ -123,6 +129,10 @@ type Scan struct {
 	// not fully. Unless it is 0, something that wasn't found may be installed
 	// all the same.
 	Unread int
+	// DataTime is when the threat data was built that the scan was matched with,
+	// in Unix seconds. It is 0 if the scan wasn't matched yet. The findings are
+	// then still those from before it, and having none says nothing.
+	DataTime int64
 }
 
 // Kind is what a report says about a package.
@@ -136,26 +146,60 @@ const (
 	Exploited Kind = "exploited"
 )
 
-// Finding is an installed version of a package that a report is about. The
-// rest of the report is in the threat data, under its ID.
+// Finding is a version of a package that a report is about, and that is installed
+// or that an MCP server asks for. The rest of the report is in the threat data,
+// under its ID.
 type Finding struct {
-	// Ecosystem, Name and Version are the installed package's, as in
-	// [inventory.Package], so Version is empty if it isn't known.
+	// Ecosystem, Name and Version are the package's, as in [inventory.Package]
+	// and [inventory.MCPPackage], so Version is empty if it isn't known.
 	Ecosystem inventory.Ecosystem
 	Name      string
 	Version   string
 	// Report is the authoritative report's ID, such as MAL-2025-1234.
 	Report string
 	Kind   Kind
-	// Source is the source whose list of affected versions decided.
+	// Source is the first source that lists this version, or that can.
 	Source string
+	// VersionUnclear means that only some versions are affected, and it can't be
+	// told whether this is one of them, because this version or theirs isn't known
+	// or can't be read. The user has to check.
+	VersionUnclear bool
 	// SourcesDisagree means that another source doesn't list this version.
 	SourcesDisagree bool
 	// Withdrawn is when the report was withdrawn, in Unix seconds, or 0 if it
-	// stands. A withdrawn finding is kept only to tell the user why it is no
-	// longer one. It is a number, as in the threat data, because a crafted one
+	// stands. A withdrawn finding is kept, for as long as its package is there,
+	// only to tell the user why it is no longer one. It is a number, as in the threat data, because a crafted one
 	// can be out of range for a [time.Time].
 	Withdrawn int64
+}
+
+// Match is what matching the inventory with the threat data gave.
+type Match struct {
+	// DataTime is when that data was built, from its header. See [Scan.DataTime].
+	DataTime int64
+	Findings []Finding
+}
+
+// Snapshot is the current findings, and the scan that says how much they are worth.
+type Snapshot struct {
+	Scan Scan
+	// Findings are in the order they were stored, including the withdrawn ones.
+	Findings []LocatedFinding
+	// UnmatchedServers are the MCP servers that matching can't check, so that no
+	// finding is about them: those whose package isn't known, those that start
+	// another program or connect to an address, and those that run a container image,
+	// which the threat data doesn't have (decision 0017). Never show them as safe.
+	UnmatchedServers []inventory.MCPServer
+}
+
+// LocatedFinding is a finding and where its package is, by the last scan. It has no
+// place if that scan wasn't matched yet and the package is gone.
+type LocatedFinding struct {
+	Finding
+	// Locations are where the package is installed, as in [inventory.Package].
+	Locations []string
+	// MCPServers are those whose configuration asks for the package.
+	MCPServers []inventory.MCPServer
 }
 
 // Store is an open database. It is safe for concurrent use, also by several
@@ -216,7 +260,7 @@ func (s *Store) prepare(ctx context.Context) error {
 	switch version {
 	case schemaVersion:
 	case 0:
-		if err := s.write(ctx, "create", createSchema); err != nil {
+		if err := s.inTx(ctx, nil, "create", createSchema); err != nil {
 			return err
 		}
 	default:
@@ -318,7 +362,7 @@ func userVersion(ctx context.Context, q querier) (int, error) {
 //
 // Store only scans of the user's home folder, with its absolute path. A scan of
 // another folder would replace what is known about the home folder, and the next
-// match would then drop its findings, so match that one without the store.
+// match would then drop its findings, so give that one a store of its own.
 //
 // The last write wins, whichever scan started or ended first. Each package needs
 // at least one location, as every package from a scan has. An [inventory.Scan]
@@ -330,11 +374,11 @@ func (s *Store) ReplaceInventory(ctx context.Context, root string, finished int6
 	for _, e := range result.Errors {
 		unread[e.Path] = true
 	}
-	return s.write(ctx, "replace the inventory", func(ctx context.Context, tx *sql.Tx) error {
+	return s.inTx(ctx, nil, "replace the inventory", func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM scan; DELETE FROM package; DELETE FROM mcp_server"); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO scan (id, root, finished, unread) VALUES (1, ?, ?, ?)", root, finished, len(unread)); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO scan (id, root, finished, unread, data_time) VALUES (1, ?, ?, ?, 0)", root, finished, len(unread)); err != nil {
 			return err
 		}
 		insert, err := tx.PrepareContext(ctx, "INSERT INTO package (ecosystem, name, version, locations) VALUES (?, ?, ?, ?)")
@@ -363,35 +407,42 @@ func (s *Store) ReplaceInventory(ctx context.Context, root string, finished int6
 // LastScan returns what is known about the scan that the inventory is from, or
 // [ErrNoScan] if there was none.
 func (s *Store) LastScan(ctx context.Context) (Scan, error) {
-	var scan Scan
-	found := false
-	err := readRows(ctx, s.db, "SELECT root, finished, unread FROM scan", func(rows *sql.Rows) error {
-		found = true
-		return rows.Scan(&scan.Root, &scan.Finished, &scan.Unread)
-	})
+	scan, err := readScan(ctx, s.db)
 	if err != nil {
 		return Scan{}, dbError(ctx, "read the last scan", err)
 	}
-	if !found {
-		return Scan{}, fmt.Errorf("store: %w", ErrNoScan)
-	}
 	return scan, nil
+}
+
+func readScan(ctx context.Context, q querier) (Scan, error) {
+	var scan Scan
+	found := false
+	err := readRows(ctx, q, "SELECT root, finished, unread, data_time FROM scan", func(rows *sql.Rows) error {
+		found = true
+		return rows.Scan(&scan.Root, &scan.Finished, &scan.Unread, &scan.DataTime)
+	})
+	if err == nil && !found {
+		err = ErrNoScan
+	}
+	return scan, err
 }
 
 // Packages returns the packages of the last scan, in the order they were
 // stored. There are none if nothing was scanned yet, which [Store.LastScan]
 // tells apart from a scan that found none.
 func (s *Store) Packages(ctx context.Context) ([]inventory.Package, error) {
-	packages, err := readPackages(ctx, s.db)
+	packages, err := readPackages(ctx, s.db, "")
 	if err != nil {
 		return nil, dbError(ctx, "read packages", err)
 	}
 	return packages, nil
 }
 
-func readPackages(ctx context.Context, q querier) ([]inventory.Package, error) {
+// readPackages returns the packages that where, a WHERE clause, selects, or all if
+// it is empty.
+func readPackages(ctx context.Context, q querier, where string) ([]inventory.Package, error) {
 	var packages []inventory.Package
-	err := readRows(ctx, q, "SELECT ecosystem, name, version, locations FROM package ORDER BY id", func(rows *sql.Rows) error {
+	err := readRows(ctx, q, "SELECT ecosystem, name, version, locations FROM package "+where+" ORDER BY id", func(rows *sql.Rows) error {
 		var p inventory.Package
 		var locations string
 		if err := rows.Scan(&p.Ecosystem, &p.Name, &p.Version, &locations); err != nil {
@@ -409,8 +460,17 @@ func readPackages(ctx context.Context, q querier) ([]inventory.Package, error) {
 // for each package, program or address that it can have. No Package means that a
 // server is safe, not even an empty one: see [inventory.MCPPackage].
 func (s *Store) MCPServers(ctx context.Context) ([]inventory.MCPServer, error) {
+	servers, err := readMCPServers(ctx, s.db, "")
+	if err != nil {
+		return nil, dbError(ctx, "read MCP servers", err)
+	}
+	return servers, nil
+}
+
+// readMCPServers is [readPackages] for the servers.
+func readMCPServers(ctx context.Context, q querier, where string) ([]inventory.MCPServer, error) {
 	var servers []inventory.MCPServer
-	err := readRows(ctx, s.db, "SELECT name, command, package_ecosystem, package_name, package_version, url, source, project FROM mcp_server ORDER BY id", func(rows *sql.Rows) error {
+	err := readRows(ctx, q, "SELECT name, command, package_ecosystem, package_name, package_version, url, source, project FROM mcp_server "+where+" ORDER BY id", func(rows *sql.Rows) error {
 		var m inventory.MCPServer
 		if err := rows.Scan(&m.Name, &m.Command, &m.Package.Ecosystem, &m.Package.Name, &m.Package.Version, &m.URL, &m.Source, &m.Project); err != nil {
 			return err
@@ -418,29 +478,69 @@ func (s *Store) MCPServers(ctx context.Context) ([]inventory.MCPServer, error) {
 		servers = append(servers, m)
 		return nil
 	})
-	if err != nil {
-		return nil, dbError(ctx, "read MCP servers", err)
-	}
-	return servers, nil
+	return servers, err
 }
 
-// Findings returns the findings, in the order they were stored, including the
-// withdrawn ones.
-func (s *Store) Findings(ctx context.Context) ([]Finding, error) {
-	findings, err := readFindings(ctx, s.db)
+// Snapshot returns the findings with where their packages are, or [ErrNoScan] if
+// nothing was scanned yet. All of it is from one moment, so check its Scan before
+// taking no findings for good news.
+func (s *Store) Snapshot(ctx context.Context) (Snapshot, error) {
+	var snapshot Snapshot
+	err := s.inTx(ctx, &sql.TxOptions{ReadOnly: true}, "read the findings", func(ctx context.Context, tx *sql.Tx) (err error) {
+		snapshot, err = readSnapshot(ctx, tx)
+		return err
+	})
 	if err != nil {
-		return nil, dbError(ctx, "read findings", err)
+		return Snapshot{}, err
 	}
-	return findings, nil
+	return snapshot, nil
+}
+
+func readSnapshot(ctx context.Context, q querier) (Snapshot, error) {
+	scan, err := readScan(ctx, q)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	findings, err := readFindings(ctx, q)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	packages, err := readPackages(ctx, q, "WHERE (ecosystem, name, version) IN (SELECT ecosystem, name, version FROM finding)")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	servers, err := readMCPServers(ctx, q, "WHERE (package_ecosystem, package_name, package_version) IN (SELECT ecosystem, name, version FROM finding)")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	unmatched, err := readMCPServers(ctx, q, "WHERE package_name = '' OR package_ecosystem = '"+string(inventory.Docker)+"'")
+	if err != nil {
+		return Snapshot{}, err
+	}
+	// Findings about one package share its places, however many there are.
+	locations := map[inventory.MCPPackage][]string{}
+	for _, p := range packages {
+		locations[inventory.MCPPackage{Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version}] = p.Locations
+	}
+	launchedBy := map[inventory.MCPPackage][]inventory.MCPServer{}
+	for i := range servers {
+		launchedBy[servers[i].Package] = append(launchedBy[servers[i].Package], servers[i])
+	}
+	snapshot := Snapshot{Scan: scan, UnmatchedServers: unmatched}
+	for _, f := range findings {
+		pkg := inventory.MCPPackage{Ecosystem: f.Ecosystem, Name: f.Name, Version: f.Version}
+		snapshot.Findings = append(snapshot.Findings, LocatedFinding{f, locations[pkg], launchedBy[pkg]})
+	}
+	return snapshot, nil
 }
 
 func readFindings(ctx context.Context, q querier) ([]Finding, error) {
-	const query = `SELECT ecosystem, name, version, report, kind, source, sources_disagree, withdrawn
+	const query = `SELECT ecosystem, name, version, report, kind, source, version_unclear, sources_disagree, withdrawn
 		FROM finding ORDER BY id`
 	var findings []Finding
 	err := readRows(ctx, q, query, func(rows *sql.Rows) error {
 		var f Finding
-		if err := rows.Scan(&f.Ecosystem, &f.Name, &f.Version, &f.Report, &f.Kind, &f.Source, &f.SourcesDisagree, &f.Withdrawn); err != nil {
+		if err := rows.Scan(&f.Ecosystem, &f.Name, &f.Version, &f.Report, &f.Kind, &f.Source, &f.VersionUnclear, &f.SourcesDisagree, &f.Withdrawn); err != nil {
 			return err
 		}
 		findings = append(findings, f)
@@ -450,20 +550,29 @@ func readFindings(ctx context.Context, q querier) ([]Finding, error) {
 }
 
 // UpdateFindings replaces the findings with those that match returns for the
-// stored inventory. match also gets the findings so far, to tell which are new
-// and which were withdrawn. If it returns an error, the findings stay as they
-// are, and UpdateFindings returns an error that wraps it, or ctx's if that is
-// done.
+// stored inventory, and records which threat data they are from. match gets the
+// packages that are installed, the MCP servers, each of which can ask for one more,
+// and the findings so far, to tell which are new and which were withdrawn. If it
+// returns an error, everything stays as it is, and UpdateFindings returns an error
+// that wraps it, or ctx's if that is done. Without a scan it returns [ErrNoScan] and
+// doesn't call match.
 //
 // All of it is one write, so that a match of an older inventory can never
 // replace the findings of a newer one. Other writers wait for match, so it
 // should be quick, and it must not write to the store itself.
 //
-// The service has to call it when it starts, too. If the last process ended
-// between a scan and its match, the findings are still those of the scan before.
-func (s *Store) UpdateFindings(ctx context.Context, match func(installed []inventory.Package, previous []Finding) ([]Finding, error)) error {
-	return s.write(ctx, "update findings", func(ctx context.Context, tx *sql.Tx) error {
-		installed, err := readPackages(ctx, tx)
+// The service has to call it when it starts, too, even if [Scan.DataTime] is that of
+// the current data: another version of affectd can match differently.
+func (s *Store) UpdateFindings(ctx context.Context, match func(packages []inventory.Package, servers []inventory.MCPServer, previous []Finding) (Match, error)) error {
+	return s.inTx(ctx, nil, "update findings", func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := readScan(ctx, tx); err != nil {
+			return err
+		}
+		packages, err := readPackages(ctx, tx, "")
+		if err != nil {
+			return err
+		}
+		servers, err := readMCPServers(ctx, tx, "")
 		if err != nil {
 			return err
 		}
@@ -471,11 +580,17 @@ func (s *Store) UpdateFindings(ctx context.Context, match func(installed []inven
 		if err != nil {
 			return err
 		}
-		findings, err := match(installed, previous)
+		result, err := match(packages, servers, previous)
 		if err != nil {
 			return err
 		}
-		return replaceFindings(ctx, tx, findings)
+		if result.DataTime <= 0 {
+			return errNoDataTime // the scan would look as if it wasn't matched
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE scan SET data_time = ?", result.DataTime); err != nil {
+			return err
+		}
+		return replaceFindings(ctx, tx, result.Findings)
 	})
 }
 
@@ -484,23 +599,23 @@ func replaceFindings(ctx context.Context, tx *sql.Tx, findings []Finding) error 
 		return err
 	}
 	insert, err := tx.PrepareContext(ctx, `INSERT INTO finding
-		(ecosystem, name, version, report, kind, source, sources_disagree, withdrawn)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		(ecosystem, name, version, report, kind, source, version_unclear, sources_disagree, withdrawn)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	for _, f := range findings {
-		if _, err := insert.ExecContext(ctx, string(f.Ecosystem), f.Name, f.Version, f.Report, string(f.Kind), f.Source, f.SourcesDisagree, f.Withdrawn); err != nil {
+		if _, err := insert.ExecContext(ctx, string(f.Ecosystem), f.Name, f.Version, f.Report, string(f.Kind), f.Source, f.VersionUnclear, f.SourcesDisagree, f.Withdrawn); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// write runs fn in a transaction that is committed if fn succeeds, and
-// describes an error as a failure to do op.
-func (s *Store) write(ctx context.Context, op string, fn func(context.Context, *sql.Tx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+// inTx runs fn in a transaction that is committed if fn succeeds, and describes
+// an error as a failure to do op. Without opts it can write.
+func (s *Store) inTx(ctx context.Context, opts *sql.TxOptions, op string, fn func(context.Context, *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, opts)
 	if err != nil {
 		return dbError(ctx, op, err)
 	}

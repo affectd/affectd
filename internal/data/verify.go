@@ -7,7 +7,6 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
-	"strconv"
 	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
@@ -55,14 +54,23 @@ func newProductionVerifier(tm root.TrustedMaterial) (*verify.Verifier, error) {
 	return verify.NewVerifier(tm, productionOptions...)
 }
 
+// embeddedVerifier is what devices verify with.
+func embeddedVerifier() (*verify.Verifier, error) {
+	tr, err := root.NewTrustedRootFromJSON(trustedRootJSON)
+	if err != nil {
+		return nil, fmt.Errorf("load the embedded Sigstore trusted root: %w", err)
+	}
+	return newProductionVerifier(tr)
+}
+
 // checkSignature verifies that bundleJSON signs a file whose SHA-256 digest
 // is sum, with a certificate for the data workflow, and returns the earliest
 // verified signing time. Every failure wraps ErrUntrusted. sigstore-go's
-// error text repeats parts of the bundle, so it is quoted, never passed on.
+// error text repeats parts of the bundle, so it is cut and quoted, never passed on.
 func checkSignature(v *verify.Verifier, bundleJSON, sum []byte) (time.Time, error) {
 	var b bundle.Bundle
 	if err := b.UnmarshalJSON(bundleJSON); err != nil {
-		return time.Time{}, fmt.Errorf("%w: the signature bundle can't be read: %s", ErrUntrusted, strconv.Quote(err.Error()))
+		return time.Time{}, fmt.Errorf("%w: the signature bundle can't be read: %.300q", ErrUntrusted, err.Error())
 	}
 	id, err := verify.NewShortCertificateIdentity(oidcIssuer, "", signerIdentity, "")
 	if err != nil {
@@ -73,7 +81,7 @@ func checkSignature(v *verify.Verifier, bundleJSON, sum []byte) (time.Time, erro
 		verify.WithCertificateIdentity(id),
 	))
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: the signature doesn't verify: %s", ErrUntrusted, strconv.Quote(err.Error()))
+		return time.Time{}, fmt.Errorf("%w: the signature doesn't verify: %.300q", ErrUntrusted, err.Error())
 	}
 	var earliest time.Time
 	for _, ts := range res.VerifiedTimestamps {
@@ -91,11 +99,7 @@ func checkSignature(v *verify.Verifier, bundleJSON, sum []byte) (time.Time, erro
 // does before it installs a download. The data workflow runs it before it
 // publishes, so that a file devices would refuse never becomes the latest.
 func Verify(ctx context.Context, dir string) error {
-	tr, err := root.NewTrustedRootFromJSON(trustedRootJSON)
-	if err != nil {
-		return fmt.Errorf("load the embedded Sigstore trusted root: %w", err)
-	}
-	v, err := newProductionVerifier(tr)
+	v, err := embeddedVerifier()
 	if err != nil {
 		return err
 	}

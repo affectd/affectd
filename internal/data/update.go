@@ -20,7 +20,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/verify"
 
 	"github.com/affectd/affectd/internal/data/datapb"
@@ -57,11 +56,7 @@ type Updater struct {
 // NewUpdater returns an Updater that installs into dir, creating it if
 // needed, from https://github.com/affectd/data.
 func NewUpdater(dir string) (*Updater, error) {
-	tr, err := root.NewTrustedRootFromJSON(trustedRootJSON)
-	if err != nil {
-		return nil, fmt.Errorf("load the embedded Sigstore trusted root: %w", err)
-	}
-	v, err := newProductionVerifier(tr)
+	v, err := embeddedVerifier()
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +71,7 @@ func NewUpdater(dir string) (*Updater, error) {
 // ErrInvalid or ErrOlder; a network failure wraps none of them. Whatever
 // happens, the installed copy stays in place unless a checked file replaces it.
 func (u *Updater) Update(ctx context.Context) (bool, error) {
-	if err := privateDir(u.dir); err != nil {
+	if err := PrivateDir(u.dir); err != nil {
 		return false, err
 	}
 	u.removeStaleTemps(ctx)
@@ -105,9 +100,12 @@ func (u *Updater) Update(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// install downloads the data file from fileURL into tmp, checks it against
-// bundle, and renames it over the installed copy if it is newer.
+// install downloads the data file from fileURL into tmp, after its bundle, checks
+// it against that, and renames tmp over the installed copy if it is newer.
 func (u *Updater) install(ctx context.Context, tmp *os.File, fileURL *url.URL, bundle []byte) (bool, error) {
+	if _, err := tmp.Write(bundleFrame(bundle)); err != nil {
+		return false, fmt.Errorf("save the signature bundle: %w", err)
+	}
 	sum := sha256.New()
 	if err := u.get(ctx, fileURL.String(), maxDownload, io.MultiWriter(tmp, sum)); err != nil {
 		return false, downloadError("data file", ErrInvalid, err)
@@ -140,17 +138,17 @@ func (u *Updater) install(ctx context.Context, tmp *os.File, fileURL *url.URL, b
 
 // newerThanInstalled reports whether h is newer than the installed copy's
 // header. One as old is up to date, with no error; an older one is refused.
-// A damaged installed copy is replaced: only a verified file replaces it,
-// and anyone able to damage it could as easily delete it. Any other failure
+// An installed copy that is damaged or has no valid signature is replaced: only a
+// verified file replaces it, and anyone able to change it could as easily delete it. Any other failure
 // to read it fails the update, so a passing error can't let an older file
 // in.
 func (u *Updater) newerThanInstalled(ctx context.Context, h *datapb.Header) (bool, error) {
-	cur, err := ReadHeader(ctx, u.dir)
+	cur, err := readInstalled(ctx, u.verifier, u.dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return true, nil
-	case errors.Is(err, ErrInvalid), errors.Is(err, safeio.ErrTooLarge):
-		slog.Warn("replacing a damaged threat-data file", slog.Any("err", err))
+	case errors.Is(err, ErrUntrusted), errors.Is(err, ErrInvalid), errors.Is(err, safeio.ErrTooLarge):
+		slog.Warn("replacing a threat-data file that is damaged or not signed", slog.Any("err", err))
 		return true, nil
 	case err != nil:
 		return false, fmt.Errorf("read the installed data: %w", err)
@@ -274,11 +272,11 @@ func checkRedirect(base, target *url.URL, requests int) error {
 	return nil
 }
 
-// privateDir creates dir if needed and takes away other accounts' access to
+// PrivateDir creates dir if needed and takes away other accounts' access to
 // it, which MkdirAll doesn't do for a directory that already exists.
-// Installed data is used without being verified again, so no other account
-// may be able to replace it.
-func privateDir(dir string) error {
+// The installed copy is verified and then read again to match, so no other
+// account may be able to replace it in between.
+func PrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create the data directory: %w", err)
 	}

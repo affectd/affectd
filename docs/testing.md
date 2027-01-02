@@ -105,6 +105,7 @@ The real trust root and live data are covered outside these tests. `data-watch.y
 | `clean/` | A realistic machine with hundreds of popular packages. It deliberately includes a once-compromised package at a version that was never compromised, a malicious package's name in a different ecosystem, and names one character away from malicious ones. | Every detection test |
 | `npm-project/`, `python-project/`, `editors/`, `mcp-configs/` | One inventory source each | F03 to F06 |
 | `infected-npm/`, `kev-project/` | Known-malicious and actively exploited versions | F09, F10, F13 |
+| `infected-mcp/` | MCP servers that ask for such packages | F09, F10 |
 | `mini-shai-hulud/` | The first campaign's traces | F12 |
 | `hostile/` (new) | Attacker-written names and fake secrets in realistic places, committed. The symlinks, FIFO, oversized file and unreadable directory are created in code by `internal/fakemachine`. | F17 and the inventory tests |
 | `testdata/threatdata/` (new) | Small source records that `datatest` builds and signs into a test data file | Integration and end-to-end tests |

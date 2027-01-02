@@ -18,13 +18,17 @@ F09 finds the installed packages that the threat data reports as malicious, and 
 
 **Unknown versions.** Some packages have no known version, such as those installed from Git, and some versions can't be compared. If every version is affected, that is reported as certain. Otherwise the finding says that it can't be told whether this version is, and the user has to check.
 
-**Sources.** One source that lists the version is enough. If another one doesn't, the finding says that they disagree, and names the first source, in the order of the data file, that lists the version. Two reports from the same database count as one source. This replaces the rule in [0015](0015-threat-data-format.md) that the first entry decides, and narrows [0005](0005-source-authority.md), where the ecosystem's own database wins: following only that one would hide a version that another trusted database reports. A withdrawn report gives no finding.
+**Sources.** One source that lists the version is enough. If another one doesn't, the finding says that they disagree, and names the first source, in the order of the data file, that lists the version. Two reports from the same database count as one source. This replaces the rule in [0015](0015-threat-data-format.md) that the first entry decides, and narrows [0005](0005-source-authority.md), where the ecosystem's own database wins: following only that one would hide a version that another trusted database reports. A withdrawn report gives no new finding.
+
+**MCP servers.** The package that a server asks for ([0017](0017-packages-that-mcp-servers-run.md)) is matched like an installed one, because it may be downloaded the next time the server starts. A server whose package isn't known can't be matched, and has to be shown that way.
+
+**Withdrawn reports.** A withdrawn report is only its ID, package and date, so it can't tell which versions it was about. A finding from before is therefore kept and marked as withdrawn, until its package is gone or the report is back. A withdrawn report that never gave a finding stays quiet. A finding whose report is gone from the data, or no longer lists the version, goes without a mark: the sources corrected it, and the data doesn't say why.
 
 **Damage.** If the file is missing or damaged, matching returns an error, never "nothing found".
 
 ## Consequences
 
-- On an Apple M4, one match of 10,000 packages takes about 37 ms with the real file of 27 December 2026 and 35 ms in `BenchmarkMatch`, and allocates under 20 MB. The budget is 50 ms, so there isn't much room on slower laptops.
+- On an Apple M4, one match of 10,000 packages takes about 37 ms with the real file of 27 December 2026 and 35 ms in `BenchmarkMatch`, and allocates under 20 MB. With reading the inventory from the store and saving the findings, `BenchmarkRematch` takes about 39 ms and allocates 22 MB. The budget is 50 ms, so there isn't much room on slower laptops.
 - Time grows with the file. Reports grew by about 8% in 2026, but 142,257 came in one month, November 2025.
 - Reports about packages that aren't installed are counted but not checked again. The whole file was checked before it was installed.
 - The index would be the better choice if affectd checked every install as it happens. Then many matches would share one load.

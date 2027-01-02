@@ -107,15 +107,15 @@ func writeHalfway(dir string) error {
 
 // matchAll reports every package, after checking that it was given one
 // whole inventory.
-func matchAll(installed []inventory.Package, _ []Finding) ([]Finding, error) {
+func matchAll(installed []inventory.Package, _ []inventory.MCPServer, _ []Finding) (Match, error) {
 	if err := checkWhole(installed); err != nil {
-		return nil, err
+		return Match{}, err
 	}
 	findings := make([]Finding, len(installed))
 	for i, p := range installed {
 		findings[i] = Finding{Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version, Report: "MAL-0000-0000", Kind: Malicious}
 	}
-	return findings, nil
+	return Match{DataTime: testDataTime, Findings: findings}, nil
 }
 
 // checkWhole reports whether pkgs is exactly one of the inventories that the
@@ -142,16 +142,22 @@ func readWhole(ctx context.Context, s *Store) error {
 	if err := checkWhole(pkgs); err != nil {
 		return err
 	}
-	findings, err := s.Findings(ctx)
+	snapshot, err := s.Snapshot(ctx)
 	if err != nil {
 		return err
 	}
+	findings := snapshot.Findings
 	if len(findings) != writtenPackages {
 		return fmt.Errorf("%d findings, want %d", len(findings), writtenPackages)
 	}
-	for _, f := range findings {
+	for i := range findings {
+		f := &findings[i]
 		if f.Version != findings[0].Version {
 			return errors.New("findings from two matches")
+		}
+		// The writers report every package of an inventory.
+		if snapshot.Scan.DataTime != 0 && len(f.Locations) != 2 {
+			return errors.New("the findings are from another scan than the snapshot says")
 		}
 	}
 	return nil
@@ -231,16 +237,16 @@ func TestStoreKilledWriter(t *testing.T) {
 	startWriter(t, "halfway", dir)()
 	s := openStore(t, dir)
 	assertStored(t, s, manyPackages(writtenPackages, "whole"), nil, wholeFindings(t))
-	assertScan(t, s, Scan{Root: testRoot, Finished: testFinished})
+	assertScan(t, s, Scan{Root: testRoot, Finished: testFinished, DataTime: testDataTime})
 }
 
 func wholeFindings(t *testing.T) []Finding {
 	t.Helper()
-	findings, err := matchAll(manyPackages(writtenPackages, "whole"), nil)
+	match, err := matchAll(manyPackages(writtenPackages, "whole"), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return findings
+	return match.Findings
 }
 
 // Whoever comes first creates the tables, and the others wait for it.

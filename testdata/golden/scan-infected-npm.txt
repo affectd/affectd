@@ -1,0 +1,18 @@
+COMPROMISED (2)
+  fake-colors 5.6.1 (npm)
+    Reported as malicious: MAL-0000-2
+    In: package-lock.json
+  fake-stealer 4.2.0 (npm)
+    Reported as malicious: MAL-0000-1
+    In: node_modules/fake-stealer/package.json
+        package-lock.json
+
+CHECK YOURSELF (1)
+  fake-git-dep, version unknown (npm)
+    May be malicious, depending on its version: MAL-0000-5
+    In: node_modules/fake-git-dep/package.json
+
+2 compromised, 0 exploited, 1 to check, 0 withdrawn.
+1 file, folder or link couldn't be read, so something may be missing.
+Scanned /home/fake-user on 17 December 2025, 19:33 UTC.
+Threat data from 17 December 2025, 16:46 UTC.

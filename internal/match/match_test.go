@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/affectd/affectd/internal/data/datatest"
 	"github.com/affectd/affectd/internal/inventory"
 	"github.com/affectd/affectd/internal/safeio"
+	"github.com/affectd/affectd/internal/store"
 )
 
 const (
@@ -88,13 +90,35 @@ func dataDir(tb testing.TB, file []byte) string {
 	return dir
 }
 
-func find(tb testing.TB, installed []inventory.Package, recs ...*datapb.Record) []Finding {
+// find returns the findings for res, without any from before.
+func find(tb testing.TB, res *inventory.Result, recs ...*datapb.Record) []store.Finding {
 	tb.Helper()
-	got, err := Find(tb.Context(), dataDir(tb, datatest.File(tb, 1, recs...)), installed)
+	got, err := matchAll(tb.Context(), dataDir(tb, datatest.File(tb, 1, recs...)), res.Packages, res.MCPServers, nil)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return got
+	return got.Findings
+}
+
+// findSaved is find for a scan that goes through the store, as in the service. It
+// returns the findings with where their packages are.
+func findSaved(t *testing.T, res *inventory.Result, recs ...*datapb.Record) []store.LocatedFinding {
+	t.Helper()
+	s := openStore(t, t.TempDir())
+	replaceInventory(t, s, res)
+	if err := Update(t.Context(), s, dataDir(t, datatest.File(t, 1, recs...))); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot(t, s).Findings
+}
+
+// withoutPlaces returns the findings alone.
+func withoutPlaces(located []store.LocatedFinding) []store.Finding {
+	var findings []store.Finding
+	for i := range located {
+		findings = append(findings, located[i].Finding)
+	}
+	return findings
 }
 
 // fixtureReports are the reports that the fixtures are matched against.
@@ -123,9 +147,14 @@ func fixtureReports() []*datapb.Record {
 	}
 }
 
-func scan(t *testing.T, fixture string) []inventory.Package {
+func scan(t *testing.T, fixture string) *inventory.Result {
 	t.Helper()
-	root, err := safeio.OpenRoot(filepath.Join("..", "..", "testdata", "fixtures", fixture))
+	return scanDir(t, filepath.Join("..", "..", "testdata", "fixtures", fixture))
+}
+
+func scanDir(t *testing.T, dir string) *inventory.Result {
+	t.Helper()
+	root, err := safeio.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,28 +163,28 @@ func scan(t *testing.T, fixture string) []inventory.Package {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.Packages
+	return res
 }
 
 func TestMatchMalicious(t *testing.T) {
-	const npm, malicious = inventory.NPM, datapb.Kind_KIND_MALICIOUS
-	want := []Finding{
+	const npm, malicious = inventory.NPM, store.Malicious
+	want := []store.Finding{
 		{Kind: malicious, Ecosystem: npm, Name: "@fakescope/fake-worm", Version: "1.0.3", Report: "MAL-0000-4", Source: "openssf"},
 		{Kind: malicious, Ecosystem: npm, Name: "fake-colors", Version: "5.6.1", Report: "MAL-0000-2", Source: "openssf"},
 		{Kind: malicious, Ecosystem: npm, Name: "fake-debug", Version: "4.4.2", Report: "MAL-0000-3", Source: "openssf"},
 		{Kind: malicious, Ecosystem: npm, Name: "fake-git-dep", Report: "MAL-0000-5", Source: "openssf", VersionUnclear: true},
 		{Kind: malicious, Ecosystem: npm, Name: "fake-stealer", Version: "4.2.0", Report: "MAL-0000-1", Source: "openssf"},
 	}
-	if got := find(t, scan(t, "infected-npm"), fixtureReports()...); !slices.Equal(got, want) {
+	if got := withoutPlaces(findSaved(t, scan(t, "infected-npm"), fixtureReports()...)); !slices.Equal(got, want) {
 		t.Errorf("infected-npm:\ngot  %+v\nwant %+v", got, want)
 	}
 
-	want = []Finding{
-		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "fakepub.nightly", Version: "0.9.0-next.4", Report: "MAL-0000-10", Source: "openssf"},
-		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "fakepub.theme", Version: "5.1.0", Report: "MAL-0000-8", Source: "openssf"},
-		{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "mixedpub.casedname", Version: "0.4.0", Report: "MAL-0000-9", Source: "openssf"},
+	want = []store.Finding{
+		{Kind: store.Malicious, Ecosystem: inventory.VSCode, Name: "fakepub.nightly", Version: "0.9.0-next.4", Report: "MAL-0000-10", Source: "openssf"},
+		{Kind: store.Malicious, Ecosystem: inventory.VSCode, Name: "fakepub.theme", Version: "5.1.0", Report: "MAL-0000-8", Source: "openssf"},
+		{Kind: store.Malicious, Ecosystem: inventory.VSCode, Name: "mixedpub.casedname", Version: "0.4.0", Report: "MAL-0000-9", Source: "openssf"},
 	}
-	if got := find(t, scan(t, "editors"), fixtureReports()...); !slices.Equal(got, want) {
+	if got := withoutPlaces(findSaved(t, scan(t, "editors"), fixtureReports()...)); !slices.Equal(got, want) {
 		t.Errorf("editors:\ngot  %+v\nwant %+v", got, want)
 	}
 
@@ -165,30 +194,275 @@ func TestMatchMalicious(t *testing.T) {
 		ecosystem     inventory.Ecosystem
 		name, version string
 	}{{npm, "fake-colors", "5.6.0"}, {npm, "Fake-stealer", "4.2.0"}, {npm, "fake-withdrawn", "1.0.0"}, {npm, "fake-pypi-only", "1.0.0"}, {inventory.PyPI, "fake-stealer", "4.2.0"}, {inventory.VSCode, "fakepub.theme", "5.2.0"}} {
-		if !slices.ContainsFunc(clean, func(q inventory.Package) bool {
+		if !slices.ContainsFunc(clean.Packages, func(q inventory.Package) bool {
 			return q.Ecosystem == p.ecosystem && q.Name == p.name && q.Version == p.version
 		}) {
 			t.Errorf("the clean fixture has no %v", p)
 		}
 	}
-	if got := find(t, clean, fixtureReports()...); len(got) != 0 {
+	for _, p := range []inventory.MCPPackage{{Ecosystem: npm, Name: "fake-colors", Version: "5.6.0"}, {Ecosystem: inventory.PyPI, Name: "fake-stealer"}, {Ecosystem: inventory.PyPI, Name: "fake-agent-server", Version: "1.9.2"}} {
+		if !slices.ContainsFunc(clean.MCPServers, func(m inventory.MCPServer) bool { return m.Package == p }) {
+			t.Errorf("the clean fixture has no MCP server that runs %v", p)
+		}
+	}
+	if got := findSaved(t, clean, fixtureReports()...); len(got) != 0 {
 		t.Errorf("clean: %+v, want nothing", got)
 	}
 }
 
 func TestMatchExploited(t *testing.T) {
-	const kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY
-	want := []Finding{
+	const kind = store.Exploited
+	want := []store.Finding{
 		{Kind: kind, Ecosystem: inventory.PyPI, Name: "fake-agent-server", Version: "1.9.1", Report: "PYSEC-0000-3", Source: "pypa", SourcesDisagree: true},
 		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-bundler", Version: "6.2.0", Report: "GHSA-0000-2", Source: "ghsa"},
 		{Kind: kind, Ecosystem: inventory.NPM, Name: "fake-renderer", Version: "19.1.0", Report: "GHSA-0000-1", Source: "ghsa"},
 	}
 	installed := scan(t, "kev-project")
-	if len(installed) != 6 {
-		t.Errorf("kev-project has %d packages, want 6 with the ones that aren't affected", len(installed))
+	if len(installed.Packages) != 6 {
+		t.Errorf("kev-project has %d packages, want 6 with the ones that aren't affected", len(installed.Packages))
 	}
-	if got := find(t, installed, fixtureReports()...); !slices.Equal(got, want) {
+	if got := withoutPlaces(findSaved(t, installed, fixtureReports()...)); !slices.Equal(got, want) {
 		t.Errorf("kev-project:\ngot  %+v\nwant %+v", got, want)
+	}
+}
+
+// A server's package is matched even if it was never downloaded, so that it isn't
+// among the installed ones.
+func TestMatchMCPServers(t *testing.T) {
+	res := scan(t, "infected-mcp")
+	if len(res.Packages) != 0 || len(res.MCPServers) != 6 {
+		t.Fatalf("infected-mcp has %d packages and %d servers, want only 6 servers", len(res.Packages), len(res.MCPServers))
+	}
+	want := []store.Finding{
+		{Kind: store.Exploited, Ecosystem: inventory.PyPI, Name: "fake-agent-server", Version: "1.9.0", Report: "PYSEC-0000-3", Source: "pypa"},
+		{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-colors", Version: "5.6.1", Report: "MAL-0000-2", Source: "openssf"},
+		{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-debug", Report: "MAL-0000-3", Source: "openssf", VersionUnclear: true},
+		{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-stealer", Report: "MAL-0000-1", Source: "openssf"},
+	}
+	located := findSaved(t, res, fixtureReports()...)
+	if got := withoutPlaces(located); !slices.Equal(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+	// Each finding leads back to the servers and their file.
+	var servers []string
+	for i := range located {
+		for _, m := range located[i].MCPServers {
+			servers = append(servers, fmt.Sprintf("%s: %s in %s", located[i].Name, m.Name, m.Source))
+		}
+	}
+	wantServers := []string{
+		"fake-agent-server: exploited in .cursor/mcp.json",
+		"fake-colors: bad-version in .cursor/mcp.json",
+		"fake-colors: same-package in .cursor/mcp.json",
+		"fake-debug: unclear-version in .cursor/mcp.json",
+		"fake-stealer: any-version in .cursor/mcp.json",
+	}
+	if !slices.Equal(servers, wantServers) {
+		t.Errorf("got servers  %q\nwant %q", servers, wantServers)
+	}
+}
+
+// A cloned repository can repeat one server any number of times, in as many files,
+// so matching must not repeat its work for each.
+func TestMatchRepeatedServers(t *testing.T) {
+	var recs []*datapb.Record
+	for i := range 10 {
+		recs = append(recs, report(fmt.Sprintf("MAL-%d", i), inventory.NPM, "fake", versions("a", "1.0.0")))
+	}
+	dir := dataDir(t, datatest.File(t, 1, recs...))
+	allocs := func(servers int) float64 {
+		repeated := make([]inventory.MCPServer, servers)
+		for i := range repeated {
+			repeated[i].Package = inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "fake"}
+		}
+		return testing.AllocsPerRun(5, func() {
+			if got, err := matchAll(t.Context(), dir, nil, repeated, nil); err != nil || len(got.Findings) != len(recs) {
+				t.Errorf("%d findings, %v; want %d", len(got.Findings), err, len(recs))
+			}
+		})
+	}
+	if one, many := allocs(1), allocs(10_000); many > 2*one {
+		t.Errorf("10,000 servers for one package take %v allocations, and one takes %v", many, one)
+	}
+}
+
+// withdraw returns r as the builder leaves it once it is withdrawn.
+func withdraw(r *datapb.Record, at int64) *datapb.Record {
+	r.Affected, r.Exploited, r.Withdrawn = nil, nil, at
+	return r
+}
+
+// A withdrawn report clears a finding, and the user is told only about one that
+// they had.
+func TestMatchWithdrawn(t *testing.T) {
+	fake := func(version string) inventory.Package {
+		return inventory.Package{Ecosystem: inventory.NPM, Name: "fake", Version: version}
+	}
+	server := inventory.MCPServer{Name: "x", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "fake", Version: "1.0.0"}}
+	had := store.Finding{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake", Version: "1.0.0", Report: "MAL-1", Source: "a", SourcesDisagree: true}
+	hadWithdrawn := had
+	hadWithdrawn.Withdrawn = 5
+	current := had
+	current.SourcesDisagree = false
+	extension := store.Finding{Kind: store.Malicious, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0", Report: "MAL-1", Source: "a"}
+	extensionWithdrawn := extension
+	extensionWithdrawn.Withdrawn = 5
+
+	reported := func() *datapb.Record { return report("MAL-1", inventory.NPM, "fake", every("a")) }
+	withdrawn := withdraw(reported(), 5)
+	tests := []struct {
+		name     string
+		packages []inventory.Package
+		servers  []inventory.MCPServer
+		previous []store.Finding
+		recs     []*datapb.Record
+		want     []store.Finding
+	}{
+		{"a finding is marked", []inventory.Package{fake("1.0.0")}, nil, []store.Finding{had}, []*datapb.Record{withdrawn}, []store.Finding{hadWithdrawn}},
+		{"a marked one stays", []inventory.Package{fake("1.0.0")}, nil, []store.Finding{hadWithdrawn}, []*datapb.Record{withdrawn}, []store.Finding{hadWithdrawn}},
+		{"for an MCP server too", nil, []inventory.MCPServer{server}, []store.Finding{had}, []*datapb.Record{withdrawn}, []store.Finding{hadWithdrawn}},
+		{"once, however often it is there", []inventory.Package{fake("1.0.0"), fake("1.0.0")}, []inventory.MCPServer{server}, []store.Finding{had}, []*datapb.Record{withdrawn}, []store.Finding{hadWithdrawn}},
+		{"there was no finding", []inventory.Package{fake("1.0.0")}, nil, nil, []*datapb.Record{withdrawn}, nil},
+		{"the finding was about another version", []inventory.Package{fake("2.0.0")}, nil, []store.Finding{had}, []*datapb.Record{withdrawn}, nil},
+		{"the package is gone", nil, nil, []store.Finding{had}, []*datapb.Record{withdrawn}, nil},
+		{"another report is withdrawn", []inventory.Package{fake("1.0.0")}, nil, []store.Finding{had},
+			[]*datapb.Record{reported(), withdraw(report("MAL-2", inventory.NPM, "fake"), 5)}, []store.Finding{current}},
+		{"the same ID is withdrawn as an exploited vulnerability", []inventory.Package{fake("1.0.0")}, nil, []store.Finding{had},
+			[]*datapb.Record{reported(), withdraw(exploited("MAL-1", inventory.NPM, "fake"), 5)}, []store.Finding{current}},
+		{"the report is back", []inventory.Package{fake("1.0.0")}, nil, []store.Finding{hadWithdrawn}, []*datapb.Record{reported()}, []store.Finding{current}},
+		{"the report no longer lists the version", []inventory.Package{fake("1.0.0")}, nil, []store.Finding{had},
+			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))}, nil},
+		// The two registries of extensions count as one.
+		{"withdrawn for one registry and not the other", []inventory.Package{{Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0"}}, nil, []store.Finding{extension},
+			[]*datapb.Record{report("MAL-1", inventory.VSCode, "pub.ext", every("a")), withdraw(report("MAL-1", openVSX, "pub.ext"), 5)}, []store.Finding{extension}},
+		{"withdrawn for the registry that listed the version", []inventory.Package{{Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0"}}, nil, []store.Finding{extension},
+			[]*datapb.Record{withdraw(report("MAL-1", inventory.VSCode, "pub.ext"), 5), report("MAL-1", openVSX, "pub.ext", versions("a", "2.0.0"))}, []store.Finding{extensionWithdrawn}},
+	}
+	for _, tt := range tests {
+		got, err := matchAll(t.Context(), dataDir(t, datatest.File(t, 1, tt.recs...)), tt.packages, tt.servers, tt.previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Findings, tt.want) {
+			t.Errorf("%s:\ngot  %+v\nwant %+v", tt.name, got.Findings, tt.want)
+		}
+	}
+}
+
+func openStore(tb testing.TB, dir string) *store.Store {
+	tb.Helper()
+	s, err := store.Open(tb.Context(), dir)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tb.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			tb.Error(err)
+		}
+	})
+	return s
+}
+
+func replaceInventory(tb testing.TB, s *store.Store, res *inventory.Result) {
+	tb.Helper()
+	if err := s.ReplaceInventory(tb.Context(), "/home/fake-user", 1, res); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func snapshot(tb testing.TB, s *store.Store) store.Snapshot {
+	tb.Helper()
+	got, err := s.Snapshot(tb.Context())
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return got
+}
+
+// From a scan to the saved findings, and through two data updates without another
+// scan.
+func TestUpdate(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	dir := dataDir(t, datatest.File(t, 100, datatest.Record("npm", "other")))
+	if err := Update(t.Context(), s, dir); !errors.Is(err, store.ErrNoScan) {
+		t.Errorf("Update without a scan = %v, want ErrNoScan", err)
+	}
+	server := inventory.MCPServer{Name: "colors", Command: "npx", Package: inventory.MCPPackage{Ecosystem: inventory.NPM, Name: "fake-colors", Version: "5.6.1"}, Source: ".cursor/mcp.json"}
+	replaceInventory(t, s, &inventory.Result{
+		Packages:   []inventory.Package{{Ecosystem: inventory.NPM, Name: "fake-stealer", Version: "4.2.0", Locations: []string{"shop/package-lock.json"}}},
+		MCPServers: []inventory.MCPServer{server},
+	})
+	stealer := store.LocatedFinding{
+		Finding:   store.Finding{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-stealer", Version: "4.2.0", Report: "MAL-0000-1", Source: "openssf"},
+		Locations: []string{"shop/package-lock.json"},
+	}
+	colors := store.LocatedFinding{
+		Finding:    store.Finding{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-colors", Version: "5.6.1", Report: "MAL-0000-2", Source: "openssf"},
+		MCPServers: []inventory.MCPServer{server},
+	}
+	update := func(when string, dataTime int64, want []store.LocatedFinding, recs ...*datapb.Record) {
+		t.Helper()
+		if err := Update(t.Context(), s, dataDir(t, datatest.File(t, dataTime, recs...))); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if got := snapshot(t, s); got.Scan.DataTime != dataTime || !reflect.DeepEqual(got.Findings, want) {
+			t.Errorf("%s: data of %d and findings %+v\nwant %d and %+v", when, got.Scan.DataTime, got.Findings, dataTime, want)
+		}
+	}
+	update("before the reports", 100, nil, datatest.Record("npm", "other"))
+	update("reported", 200, []store.LocatedFinding{colors, stealer}, fixtureReports()...)
+
+	// Without a data file nothing is known, so what was there stays.
+	if err := Update(t.Context(), s, t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Update without a data file = %v, want fs.ErrNotExist", err)
+	}
+	if got := snapshot(t, s); got.Scan.DataTime != 200 || len(got.Findings) != 2 {
+		t.Errorf("after a failed match: %+v, want the findings from before", got)
+	}
+
+	stealer.Withdrawn = 250
+	update("one is withdrawn", 300, []store.LocatedFinding{stealer},
+		withdraw(report("MAL-0000-1", inventory.NPM, "fake-stealer"), 250))
+}
+
+// A package that was installed before anyone reported it is found once the data
+// does, from what the last scan stored. The machine is deleted after the scan, so
+// nothing of it can be read again.
+func TestRetroactiveAlert(t *testing.T) {
+	machine, storeDir := filepath.Join(t.TempDir(), "machine"), t.TempDir()
+	if err := os.CopyFS(machine, os.DirFS(filepath.Join("..", "..", "testdata", "fixtures", "infected-npm"))); err != nil {
+		t.Fatal(err)
+	}
+	s := openStore(t, storeDir)
+	replaceInventory(t, s, scanDir(t, machine))
+	dir := dataDir(t, datatest.File(t, 100, datatest.Record("npm", "other")))
+	if err := Update(t.Context(), s, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := snapshot(t, s); got.Scan.DataTime != 100 || len(got.Findings) != 0 {
+		t.Fatalf("before the report: data of %d and findings %+v, want 100 and none", got.Scan.DataTime, got.Findings)
+	}
+
+	if err := os.RemoveAll(machine); err != nil {
+		t.Fatal(err)
+	}
+	newer := datatest.File(t, 200, report("MAL-0000-1", inventory.NPM, "fake-stealer", every("openssf")))
+	if err := os.WriteFile(filepath.Join(dir, data.FileName), newer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil { // as when the service restarts
+		t.Fatal(err)
+	}
+	s = openStore(t, storeDir)
+	if err := Update(t.Context(), s, dir); err != nil {
+		t.Fatal(err)
+	}
+	want := []store.LocatedFinding{{
+		Finding:   store.Finding{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake-stealer", Version: "4.2.0", Report: "MAL-0000-1", Source: "openssf"},
+		Locations: []string{"node_modules/fake-stealer/package.json", "package-lock.json"},
+	}}
+	if got := snapshot(t, s); got.Scan.DataTime != 200 || !reflect.DeepEqual(got.Findings, want) {
+		t.Errorf("after the report: data of %d and findings %+v\nwant 200 and %+v", got.Scan.DataTime, got.Findings, want)
 	}
 }
 
@@ -286,62 +560,62 @@ func TestFind(t *testing.T) {
 	npm := func(version string) []inventory.Package {
 		return []inventory.Package{pkg(inventory.NPM, "fake", version)}
 	}
-	found := func(version, id, source string) Finding {
-		return Finding{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.NPM, Name: "fake", Version: version, Report: id, Source: source}
+	found := func(version, id, source string) store.Finding {
+		return store.Finding{Kind: store.Malicious, Ecosystem: inventory.NPM, Name: "fake", Version: version, Report: id, Source: source}
 	}
-	with := func(f Finding, edit func(*Finding)) Finding { edit(&f); return f }
-	disagree := func(f *Finding) { f.SourcesDisagree = true }
-	unclear := func(f *Finding) { f.VersionUnclear = true }
+	with := func(f store.Finding, edit func(*store.Finding)) store.Finding { edit(&f); return f }
+	disagree := func(f *store.Finding) { f.SourcesDisagree = true }
+	unclear := func(f *store.Finding) { f.VersionUnclear = true }
 
 	tests := []struct {
 		name      string
 		installed []inventory.Package
 		recs      []*datapb.Record
-		want      []Finding
+		want      []store.Finding
 	}{
 		{"nothing installed", nil, []*datapb.Record{report("MAL-1", inventory.NPM, "fake", every("a"))}, nil},
 		{"several versions and reports, in order",
 			[]inventory.Package{pkg(inventory.NPM, "fake", "2.0.0"), pkg(inventory.NPM, "fake", "1.0.0")},
 			[]*datapb.Record{report("MAL-2", inventory.NPM, "fake", every("a")), report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0"))},
-			[]Finding{found("1.0.0", "MAL-1", "a"), found("1.0.0", "MAL-2", "a"), found("2.0.0", "MAL-2", "a")}},
+			[]store.Finding{found("1.0.0", "MAL-1", "a"), found("1.0.0", "MAL-2", "a"), found("2.0.0", "MAL-2", "a")}},
 		{"PyPI spells the name in another way",
 			[]inventory.Package{pkg(inventory.PyPI, "foo-bar", "1.0")},
 			[]*datapb.Record{report("MAL-1", inventory.PyPI, "Foo__Bar", every("a"))},
-			[]Finding{{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.PyPI, Name: "foo-bar", Version: "1.0", Report: "MAL-1", Source: "a"}}},
+			[]store.Finding{{Kind: store.Malicious, Ecosystem: inventory.PyPI, Name: "foo-bar", Version: "1.0", Report: "MAL-1", Source: "a"}}},
 		{"npm doesn't", npm("1.0.0"), []*datapb.Record{report("MAL-1", inventory.NPM, "Fake", every("a"))}, nil},
 		{"another ecosystem", npm("1.0.0"), []*datapb.Record{report("MAL-1", inventory.PyPI, "fake", every("a"))}, nil},
 		{"one report about both registries of extensions",
 			[]inventory.Package{pkg(inventory.VSCode, "pub.ext", "1.0.0"), pkg(inventory.VSCode, "pub.ext", "2.0.0"), pkg(inventory.VSCode, "pub.ext", "3.0.0")},
 			[]*datapb.Record{report("MAL-1", inventory.VSCode, "pub.ext", versions("a", "1.0.0")), report("MAL-1", openVSX, "Pub.Ext", versions("a", "2.0.0"))},
-			[]Finding{{Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0", Report: "MAL-1", Source: "a"}, {Kind: datapb.Kind_KIND_MALICIOUS, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "2.0.0", Report: "MAL-1", Source: "a"}}},
+			[]store.Finding{{Kind: store.Malicious, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "1.0.0", Report: "MAL-1", Source: "a"}, {Kind: store.Malicious, Ecosystem: inventory.VSCode, Name: "pub.ext", Version: "2.0.0", Report: "MAL-1", Source: "a"}}},
 		// The builder splits a report with too many versions for one record.
 		{"in the second part of a report", npm("2.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0")), report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))},
-			[]Finding{found("2.0.0", "MAL-1", "a")}},
+			[]store.Finding{found("2.0.0", "MAL-1", "a")}},
 		{"in the first part of a report", npm("1.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0")), report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))},
-			[]Finding{found("1.0.0", "MAL-1", "a")}},
+			[]store.Finding{found("1.0.0", "MAL-1", "a")}},
 		{"unclear in one part and certain in another", npm(""),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0")), report("MAL-1", inventory.NPM, "fake", every("a"))},
-			[]Finding{found("", "MAL-1", "a")}},
+			[]store.Finding{found("", "MAL-1", "a")}},
 		{"only the first source lists it", npm("1.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", every("a"), versions("b", "2.0.0"))},
-			[]Finding{with(found("1.0.0", "MAL-1", "a"), disagree)}},
+			[]store.Finding{with(found("1.0.0", "MAL-1", "a"), disagree)}},
 		{"only the second source lists it", npm("1.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"), every("b"))},
-			[]Finding{with(found("1.0.0", "MAL-1", "b"), disagree)}},
+			[]store.Finding{with(found("1.0.0", "MAL-1", "b"), disagree)}},
 		{"both sources list it", npm("1.0.0"),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "1.0.0"), every("b"))},
-			[]Finding{found("1.0.0", "MAL-1", "a")}},
+			[]store.Finding{found("1.0.0", "MAL-1", "a")}},
 		{"malicious and exploited", npm("1.0.0"),
 			[]*datapb.Record{exploited("GHSA-1", inventory.NPM, "fake", every("ghsa")), report("MAL-1", inventory.NPM, "fake", every("a"))},
-			[]Finding{with(found("1.0.0", "GHSA-1", "ghsa"), func(f *Finding) { f.Kind = datapb.Kind_KIND_EXPLOITED_VULNERABILITY }), found("1.0.0", "MAL-1", "a")}},
+			[]store.Finding{with(found("1.0.0", "GHSA-1", "ghsa"), func(f *store.Finding) { f.Kind = store.Exploited }), found("1.0.0", "MAL-1", "a")}},
 		{"the version isn't known", npm(""),
 			[]*datapb.Record{report("MAL-1", inventory.NPM, "fake", versions("a", "2.0.0"))},
-			[]Finding{with(found("", "MAL-1", "a"), unclear)}},
+			[]store.Finding{with(found("", "MAL-1", "a"), unclear)}},
 	}
 	for _, tt := range tests {
-		if got := find(t, tt.installed, tt.recs...); !slices.Equal(got, tt.want) {
+		if got := find(t, &inventory.Result{Packages: tt.installed}, tt.recs...); !slices.Equal(got, tt.want) {
 			t.Errorf("%s:\ngot  %+v\nwant %+v", tt.name, got, tt.want)
 		}
 	}
@@ -350,23 +624,23 @@ func TestFind(t *testing.T) {
 // Whatever goes wrong gives an error, so that it can't be taken for no findings.
 func TestFindErrors(t *testing.T) {
 	installed := []inventory.Package{{Ecosystem: inventory.NPM, Name: "fake", Version: "1.0.0"}}
-	if _, err := Find(t.Context(), t.TempDir(), installed); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := matchAll(t.Context(), t.TempDir(), installed, nil, nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("without a file: %v, want fs.ErrNotExist", err)
 	}
 	file := datatest.File(t, 1, report("MAL-1", inventory.NPM, "fake", every("a")), datatest.Record("npm", "other"))
 	for _, n := range []int{0, len(file) / 2, len(file) - 1} {
-		if got, err := Find(t.Context(), dataDir(t, file[:n]), installed); !errors.Is(err, data.ErrInvalid) || got != nil {
+		if got, err := matchAll(t.Context(), dataDir(t, file[:n]), installed, nil, nil); !errors.Is(err, data.ErrInvalid) || got.Findings != nil {
 			t.Errorf("cut to %d bytes: %v, %v; want data.ErrInvalid", n, got, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := Find(ctx, dataDir(t, file), installed); !errors.Is(err, context.Canceled) {
+	if _, err := matchAll(ctx, dataDir(t, file), installed, nil, nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v, want context.Canceled", err)
 	}
 }
 
-// FuzzMatchReference compares Find with a much simpler matcher that reads
+// FuzzMatchReference compares matchAll with a much simpler matcher that reads
 // every record for each package, on small generated inventories and data.
 func FuzzMatchReference(f *testing.F) {
 	for seed := range uint64(50) {
@@ -375,18 +649,18 @@ func FuzzMatchReference(f *testing.F) {
 	f.Fuzz(func(t *testing.T, seed uint64) {
 		g := generator{rand.New(rand.NewPCG(seed, 0))} //nolint:gosec // reproducible test data
 		installed, recs := g.installed(), g.records()
+		packages, servers := g.split(installed)
+		previous := g.previous(installed)
+		match, err := matchAll(t.Context(), dataDir(t, datatest.File(t, 1, recs...)), packages, servers, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Whether each finding is marked as withdrawn.
 		got := map[string]bool{}
-		for _, f := range find(t, installed, recs...) {
-			got[fmt.Sprint(f.Ecosystem, f.Name, f.Version, f.Report)] = true
+		for _, f := range match.Findings {
+			got[fmt.Sprint(f.Ecosystem, f.Name, f.Version, f.Report)] = f.Withdrawn != 0
 		}
-		want := map[string]bool{}
-		for _, p := range installed {
-			for _, rec := range recs {
-				if referenceMatch(p, rec) {
-					want[fmt.Sprint(p.Ecosystem, p.Name, p.Version, rec.GetId())] = true
-				}
-			}
-		}
+		want := referenceFindings(installed, previous, recs)
 		if !maps.Equal(got, want) {
 			t.Errorf("got  %v\nwant %v\ninstalled %v\nrecords %v", got, want, installed, recs)
 		}
@@ -416,6 +690,27 @@ func (g generator) installed() []inventory.Package {
 	return pkgs
 }
 
+// split makes some of the packages into what MCP servers ask for.
+func (g generator) split(installed []inventory.Package) (packages []inventory.Package, servers []inventory.MCPServer) {
+	for _, p := range installed {
+		if g.IntN(3) == 0 {
+			servers = append(servers, inventory.MCPServer{Package: inventory.MCPPackage{Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version}})
+		} else {
+			packages = append(packages, p)
+		}
+	}
+	return packages, servers
+}
+
+// previous returns findings from before, one for each package.
+func (g generator) previous(installed []inventory.Package) []store.Finding {
+	findings := make([]store.Finding, len(installed))
+	for i, p := range installed {
+		findings[i] = store.Finding{Kind: store.Malicious, Ecosystem: p.Ecosystem, Name: p.Name, Version: p.Version, Report: fmt.Sprintf("MAL-%d", g.IntN(8))}
+	}
+	return findings
+}
+
 func (g generator) records() []*datapb.Record {
 	recs := make([]*datapb.Record, 1+g.IntN(10))
 	for i := range recs {
@@ -439,9 +734,34 @@ func (g generator) records() []*datapb.Record {
 	return recs
 }
 
+// referenceFindings returns the findings that there should be, and whether each is
+// marked as withdrawn.
+func referenceFindings(installed []inventory.Package, previous []store.Finding, recs []*datapb.Record) map[string]bool {
+	want := map[string]bool{}
+	for _, f := range previous {
+		for _, rec := range recs {
+			if rec.GetId() == f.Report && referenceSamePackage(f.Ecosystem, f.Name, rec) && rec.GetWithdrawn() != 0 {
+				want[fmt.Sprint(f.Ecosystem, f.Name, f.Version, f.Report)] = true
+			}
+		}
+	}
+	for _, p := range installed {
+		for _, rec := range recs {
+			if referenceMatch(p, rec) {
+				want[fmt.Sprint(p.Ecosystem, p.Name, p.Version, rec.GetId())] = false
+			}
+		}
+	}
+	return want
+}
+
+func referenceSamePackage(ecosystem inventory.Ecosystem, name string, rec *datapb.Record) bool {
+	reported, _, _ := strings.Cut(rec.GetEcosystem(), ":")
+	return string(ecosystem) == reported && name == ecosystem.Normalize(rec.GetName())
+}
+
 func referenceMatch(p inventory.Package, rec *datapb.Record) bool {
-	ecosystem, _, _ := strings.Cut(rec.GetEcosystem(), ":")
-	return string(p.Ecosystem) == ecosystem && p.Name == p.Ecosystem.Normalize(rec.GetName()) && rec.GetWithdrawn() == 0 &&
+	return referenceSamePackage(p.Ecosystem, p.Name, rec) && rec.GetWithdrawn() == 0 &&
 		slices.ContainsFunc(rec.GetAffected(), func(a *datapb.Affected) bool {
 			return slices.Contains(a.GetVersions(), p.Version) ||
 				slices.ContainsFunc(a.GetRanges(), func(r *datapb.Range) bool { return referenceInRange(p.Version, r) })
@@ -585,7 +905,7 @@ var manyVersionsCases = []struct {
 func TestManyVersions(t *testing.T) {
 	for _, tt := range manyVersionsCases {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			// Not parallel: together the cases can pass the limit on a slow machine.
 			installed, recs := manyVersions(t, tt.ecosystem, 5000, tt.prefix)
 			if tt.prefix != "0." && len(recs) < 10 {
 				t.Errorf("%d records, want a report that is split over many", len(recs))
@@ -593,8 +913,8 @@ func TestManyVersions(t *testing.T) {
 			dir := dataDir(t, datatest.File(t, 1, recs...))
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			if got, err := Find(ctx, dir, installed); err != nil || len(got) != 2 {
-				t.Errorf("%d findings, %v; want 2", len(got), err)
+			if got, err := matchAll(ctx, dir, installed, nil, nil); err != nil || len(got.Findings) != 2 {
+				t.Errorf("%d findings, %v; want 2", len(got.Findings), err)
 			}
 		})
 	}
@@ -609,19 +929,24 @@ func BenchmarkManyVersions(b *testing.B) {
 			dir := dataDir(b, datatest.File(b, 1, recs...))
 			b.ReportAllocs()
 			for b.Loop() {
-				if got, err := Find(b.Context(), dir, installed); err != nil || len(got) != 2 {
-					b.Fatalf("%d findings, %v; want 2", len(got), err)
+				if got, err := matchAll(b.Context(), dir, installed, nil, nil); err != nil || len(got.Findings) != 2 {
+					b.Fatalf("%d findings, %v; want 2", len(got.Findings), err)
 				}
 			}
 		})
 	}
 }
 
-func BenchmarkMatch(b *testing.B) {
-	const records, packages, reported = 250_000, 10_000, 100
-	dir := dataDir(b, datatest.Synthetic(b, records))
-	installed := make([]inventory.Package, 0, packages)
-	left := map[inventory.Ecosystem]int{inventory.NPM: reported / 2, inventory.PyPI: reported / 2}
+const benchmarkReported = 100
+
+// benchmarkMachine returns 10,000 packages, some of which are reported, and a
+// folder with a data file of 250,000 records.
+func benchmarkMachine(b *testing.B) (dir string, installed []inventory.Package) {
+	b.Helper()
+	const records, packages = 250_000, 10_000
+	dir = dataDir(b, datatest.Synthetic(b, records))
+	installed = make([]inventory.Package, 0, packages)
+	left := map[inventory.Ecosystem]int{inventory.NPM: benchmarkReported / 2, inventory.PyPI: benchmarkReported / 2}
 	_, err := data.Read(b.Context(), dir, func(r *datapb.Record) error {
 		eco := inventory.Ecosystem(r.GetEcosystem())
 		if left[eco] > 0 {
@@ -637,10 +962,32 @@ func BenchmarkMatch(b *testing.B) {
 	for i := len(installed); i < packages; i++ {
 		installed = append(installed, inventory.Package{Ecosystem: inventory.NPM, Name: fmt.Sprintf("package-%d", i), Version: "1.0.0"})
 	}
+	return dir, installed
+}
+
+func BenchmarkMatch(b *testing.B) {
+	dir, installed := benchmarkMachine(b)
 	b.ReportAllocs()
 	for b.Loop() {
-		if got, err := Find(b.Context(), dir, installed); err != nil || len(got) != reported {
-			b.Fatalf("%d findings, %v; want %d", len(got), err, reported)
+		if got, err := matchAll(b.Context(), dir, installed, nil, nil); err != nil || len(got.Findings) != benchmarkReported {
+			b.Fatalf("%d findings, %v; want %d", len(got.Findings), err, benchmarkReported)
 		}
+	}
+}
+
+// BenchmarkRematch is what each data update costs: BenchmarkMatch with reading the
+// inventory from the store and saving the findings.
+func BenchmarkRematch(b *testing.B) {
+	dir, installed := benchmarkMachine(b)
+	s := openStore(b, b.TempDir())
+	replaceInventory(b, s, &inventory.Result{Packages: installed})
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := Update(b.Context(), s, dir); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if got := snapshot(b, s); len(got.Findings) != benchmarkReported {
+		b.Fatalf("%d findings, want %d", len(got.Findings), benchmarkReported)
 	}
 }

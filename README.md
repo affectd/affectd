@@ -40,12 +40,18 @@ affectd also checks for the traces of known campaigns, such as a startup item or
 
 Detection is exact matching against published data. An optional AI assistant can explain a finding in plain language, but it can't decide that something is safe or hide a finding.
 
-## Planned usage
+## Usage
 
-The command-line tool doesn't exist yet. This is the intended shape:
+There is no release yet. You can build the first command from source, with `go build ./cmd/affectd`, but it can't check anything until the threat data has its first release too:
 
 ```sh
 affectd scan            # check this machine now
+affectd scan --json     # the same as JSON
+```
+
+`affectd scan --help` lists the options, and [the JSON report](docs/scan-json.md) has its own page. These commands are planned:
+
+```sh
 affectd watch           # keep running and alert on new matches
 affectd explain <id>    # what a finding means and what to do
 ```
