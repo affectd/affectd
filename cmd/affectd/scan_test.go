@@ -28,6 +28,10 @@ const (
 func fakeMachine(t *testing.T, fixture string, recs ...*datapb.Record) *machine {
 	t.Helper()
 	m := &machine{home: t.TempDir(), state: filepath.Join(t.TempDir(), "affectd"), now: func() time.Time { return time.Unix(scanTime, 0) }}
+	// The fake data isn't signed. TestScanForgedData uses the real check.
+	m.installed = func(ctx context.Context, dir string) (*datapb.Header, error) {
+		return data.Read(ctx, dir, func(*datapb.Record) error { return nil })
+	}
 	if fixture != "" {
 		if err := os.CopyFS(m.home, os.DirFS(filepath.Join("..", "..", "testdata", "fixtures", fixture))); err != nil {
 			t.Fatal(err)
@@ -127,6 +131,32 @@ func TestScanFailOn(t *testing.T) {
 	}
 }
 
+// Someone can put another file in place of the threat data, such as in a project that
+// has the state folder in it.
+func TestScanForgedData(t *testing.T) {
+	actual, err := thisMachine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, generatedAt := range []int64{scanTime, scanTime + 100*365*24*60*60} {
+		m := fakeMachine(t, "infected-npm", datatest.Malicious("MAL-1", "fake-stealer"))
+		m.installed = actual.installed
+		installData(t, m, generatedAt)
+		install, updates := m.update, 0
+		m.update = func(context.Context, string) error { updates++; return errors.New("no network") }
+		code, stdout, stderr := scanWith(t, m, "--fail-on=compromised")
+		if code != 1 || updates != 1 || stdout != "" || !strings.Contains(stderr, "affectd: the threat data on this computer can't be used: ") || !strings.HasSuffix(stderr, "affectd: there is no threat data to check against: no network\n") {
+			t.Errorf("offline: exit code %d, %d updates, stdout %q, stderr %q", code, updates, stdout, stderr)
+		}
+
+		// An update replaces it, and what that installs is checked too.
+		m.update = install
+		if code, stdout, _ := scanWith(t, m); code != 1 || stdout != "" {
+			t.Errorf("unsigned update: exit code %d, stdout %q", code, stdout)
+		}
+	}
+}
+
 // Finding nothing is good news only if everything was checked.
 func TestScanIncomplete(t *testing.T) {
 	lockfile := func(padding int) map[string]string {
@@ -142,6 +172,7 @@ func TestScanIncomplete(t *testing.T) {
 		{"all is well", nil, built, nil, 0},
 		{"offline, with recent data", nil, built, errors.New("no network"), 0},
 		{"offline, with old data", nil, scanTime - 48*60*60 - 1, errors.New("no network"), 4},
+		{"offline, with the clock behind", nil, scanTime + 5*60 + 1, errors.New("no network"), 4},
 		{"refused data", nil, built, data.ErrUntrusted, 4},
 		{"a readable lockfile", lockfile(0), built, nil, 3},
 		{"a lockfile that is made too large", lockfile(5 << 20), built, nil, 4},
@@ -162,11 +193,12 @@ func TestScanIncomplete(t *testing.T) {
 
 func TestScanData(t *testing.T) {
 	const (
-		failed  = "affectd: couldn't get newer threat data, so this uses the last good copy: no network\n"
-		tooOld  = "affectd: the threat data is more than 48 hours old, so newer reports are missing\n"
-		noData  = "affectd: there is no threat data to check against: no network\n"
-		hour    = 60 * 60
-		nothing = 0
+		failed      = "affectd: couldn't get newer threat data, so this uses the last good copy: no network\n"
+		tooOld      = "affectd: the threat data is more than 48 hours old, so newer reports are missing\n"
+		clockBehind = "affectd: this computer's clock is behind, so the threat data may be older than it seems\n"
+		noData      = "affectd: there is no threat data to check against: no network\n"
+		hour        = 60 * 60
+		nothing     = 0
 	)
 	for _, tt := range []struct {
 		name        string
@@ -183,7 +215,7 @@ func TestScanData(t *testing.T) {
 		{"an hour old, offline", scanTime - hour, true, 1, 0, failed},
 		{"over two days old, offline", scanTime - 48*hour - 1, true, 1, 0, failed + tooOld},
 		{"slightly from the future", scanTime + 5*60, true, 1, 0, failed},
-		{"from the future", scanTime + 5*60 + 1, true, 1, 1, "affectd: the threat data is from the future, so it or this computer's clock is wrong: no network\n"},
+		{"from the future", scanTime + 5*60 + 1, true, 1, 0, failed + clockBehind},
 	} {
 		m := fakeMachine(t, "")
 		if tt.installed != nothing {
