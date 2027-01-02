@@ -14,9 +14,9 @@ This has to be settled before #53 fixes how the inventory is stored.
 
 The package is recorded on the MCP server, in `MCPServer.Package`: its ecosystem, name and version. #52 implements this.
 
-- **Launchers:** `npx`, `uvx` and `docker run`, also behind Windows' `cmd /c`. `npm exec`, `uv tool run` and `bunx` are at least marked as running an unknown package.
+- **Launchers:** `npx`, `uvx`, `uv run --with` and `docker run`, also behind Windows' `cmd /c`. `npm exec`, `uv tool run` and `bunx` are at least marked as running an unknown package.
 - **Finding the package:** the launcher's options are read from a short list of known ones, up to the package. Everything after it belongs to the server and is never kept.
-- **`--package` and `--from`:** the package that they name is recorded, because it is downloaded even if another program runs. If there are several, the server is listed once for each.
+- **`--package`, `--from` and `--with`:** the package that they name is recorded, because it is downloaded even if another program runs. If there are several, the server is listed once for each.
 - **What is kept:** a name that the registry would accept, and an exact version. For a range, no version or a tag such as `latest`, the version is empty. An image keeps its digest or tag. What looks like a credential is left out.
 - **When the package can't be told**, such as after an unknown option or for a Git address, the ecosystem is recorded without a name. That means "runs a package, but we don't know which", and must be shown that way, never as safe.
 

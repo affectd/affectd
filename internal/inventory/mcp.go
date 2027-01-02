@@ -38,10 +38,10 @@ type MCPServer struct {
 	// configuration has more in the same place, such as arguments.
 	Command string
 	// Package is what Command is asked for if it is a launcher: npx, uvx, docker,
-	// or Windows' cmd with one of them. A server with more than one package is
-	// listed once for each. For bunx, npm exec and uv tool run, the package is
-	// always unknown. Package is empty for any other program, even one that also
-	// runs a package, such as pnpm, npm create or a script.
+	// "uv run --with", or Windows' cmd with one of them. A server with more than
+	// one package is listed once for each. For bunx, npm exec and uv tool run,
+	// the package is always unknown. Package is empty for any other program, even
+	// one that also runs a package, such as pnpm, npm create or a script.
 	Package MCPPackage
 	// URL is the scheme, host and port that the tool connects to, without the
 	// rest of the address. It is empty for a server that the tool starts, and
@@ -694,23 +694,51 @@ func ignoredAroundURL(r rune) bool { return r <= ' ' }
 // what comes after it, which isn't.
 type mcpProgram struct{ program, rest string }
 
-// launcher returns the program and arguments to look for a launcher in. A space
-// after a folder can be in its name or be where the arguments start. In both
-// cases, program ends in leftOut, so the launcher's package is unknown.
+// maxLauncherPaths is how many paths to a launcher are looked at in a command.
+// Each can take as long as reading all the arguments.
+const maxLauncherPaths = 20
+
+// pathWord matches a word of a command with a slash or backslash in it.
+var pathWord = regexp.MustCompile(`[^\s"']*[\\/][^\s"']*`)
+
+// launcher returns the program and arguments to look for a launcher in. If the
+// program is in a folder, a space after it can be in a folder's name or be where
+// the arguments start. In both cases, program ends in leftOut, so the launcher's
+// package is unknown.
 func (p mcpProgram) launcher(args []string) (program string, all []string) {
-	words := commandWords(p.rest)
+	all = joinArgs(commandWords(p.rest), args)
+	name, _ := launcherName(p.program)
+	if findLauncher(name, all) != nil || !strings.ContainsAny(p.program, `/\`) {
+		return p.program, all
+	}
+	paths := 0
+	for _, at := range pathWord.FindAllStringIndex(p.rest, -1) {
+		word := p.rest[at[0]:at[1]]
+		name, _ := launcherName(word)
+		if launchers[name] == nil {
+			continue
+		}
+		paths++
+		if paths > maxLauncherPaths {
+			return word + leftOut, []string{leftOut} // it may be this one
+		}
+		if after := joinArgs(commandWords(p.rest[at[1]:]), args); findLauncher(name, after) != nil {
+			return word + leftOut, after
+		}
+	}
+	return p.program, all
+}
+
+// joinArgs returns the words of a command and the arguments that follow it.
+func joinArgs(words, args []string) []string {
 	if len(words) == 0 {
-		return p.program, args
+		return args
 	}
-	whole := strings.TrimSuffix(p.program, leftOut) + strings.TrimRight(p.rest, "\"' ")
-	if name, _ := launcherName(whole); launchers[name] != nil && absoluteProgram.MatchString(whole) {
-		return whole + leftOut, args
-	}
-	all = slices.Concat(words, args)
+	all := slices.Concat(words, args)
 	if len(all) > maxMCPArgs {
 		all = append(all[:maxMCPArgs], leftOut)
 	}
-	return p.program, all
+	return all
 }
 
 // mcpPrograms returns the program in a configuration's command, once for each
