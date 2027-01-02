@@ -1,0 +1,4 @@
+No known malicious or exploited packages found in what could be checked.
+2 MCP servers use a program, container image or address that affectd doesn't check.
+Scanned /home/fake-user on 17 December 2025, 19:33 UTC.
+Threat data from 17 December 2025, 16:46 UTC.

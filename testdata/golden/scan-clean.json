@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "scan": {
+    "root": "/home/fake-user",
+    "finished_at": 1766000000,
+    "unread": 0
+  },
+  "threat_data": {
+    "built_at": 1765990000
+  },
+  "packages": [],
+  "unknown_mcp_servers": [],
+  "unsupported_mcp_servers": [
+    {
+      "name": "not-a-launcher",
+      "source": ".cursor/mcp.json",
+      "project": ""
+    },
+    {
+      "name": "remote",
+      "source": ".cursor/mcp.json",
+      "project": ""
+    }
+  ]
+}

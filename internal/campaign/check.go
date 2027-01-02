@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/affectd/affectd/internal/display"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -58,17 +59,11 @@ func checkVisible(file []byte) error {
 		return errors.New("the file isn't UTF-8")
 	}
 	for i, line := range bytes.Split(file, []byte("\n")) {
-		if bytes.ContainsFunc(line, invisible) {
+		if bytes.ContainsFunc(line, display.Hidden) {
 			return fmt.Errorf("line %d: has a character that can't be seen, such as a tab or a Windows line break", i+1)
 		}
 	}
 	return nil
-}
-
-func invisible(r rune) bool {
-	const blankBraille = '\u2800'
-	return !unicode.IsPrint(r) || r == blankBraille ||
-		unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
 // checkNode refuses YAML that reads as something else than it seems to. An empty
@@ -310,7 +305,7 @@ func checkText(s string, limit int) error {
 		return fmt.Errorf("%+q has spaces around it", s)
 	case len(s) > limit:
 		return fmt.Errorf("%d bytes, and the limit is %d", len(s), limit)
-	case strings.ContainsFunc(s, invisible):
+	case strings.ContainsFunc(s, display.Hidden):
 		return fmt.Errorf("%+q has a line break or a character that can't be seen", s)
 	}
 	return nil
